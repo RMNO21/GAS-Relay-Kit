@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import secrets
+import shutil
 import signal
 import socketserver
 import subprocess
@@ -73,12 +74,81 @@ def _find_python() -> str:
     return sys.executable
 
 
+def _set_system_proxy(enable: bool, host: str = "127.0.0.1", http_port: int = 8085, socks_port: int = 1080) -> tuple[bool, str]:
+    """Enable or disable the OS system proxy cleanly (Linux GNOME / Windows / macOS)."""
+    if sys.platform.startswith("linux"):
+        if not shutil.which("gsettings"):
+            return False, "ابزار gsettings روی این محیط لینوکس پیدا نشد؛ پروکسی را دستی یا با افزونه مرورگر ست کنید."
+        try:
+            if enable:
+                cmds = [
+                    ["gsettings", "set", "org.gnome.system.proxy", "mode", "manual"],
+                    ["gsettings", "set", "org.gnome.system.proxy.http", "host", host],
+                    ["gsettings", "set", "org.gnome.system.proxy.http", "port", str(http_port)],
+                    ["gsettings", "set", "org.gnome.system.proxy.https", "host", host],
+                    ["gsettings", "set", "org.gnome.system.proxy.https", "port", str(http_port)],
+                    ["gsettings", "set", "org.gnome.system.proxy.socks", "host", host],
+                    ["gsettings", "set", "org.gnome.system.proxy.socks", "port", str(socks_port)],
+                    ["gsettings", "set", "org.gnome.system.proxy", "ignore-hosts", "['localhost', '127.0.0.0/8', '::1', '192.168.0.0/16', '10.0.0.0/8']"],
+                ]
+                for c in cmds:
+                    subprocess.run(c, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, f"پروکسی سیستم روی {host}:{http_port} (و SOCKS5:{socks_port}) فعال شد."
+            else:
+                subprocess.run(
+                    ["gsettings", "set", "org.gnome.system.proxy", "mode", "none"],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                return True, "پروکسی سیستم غیرفعال شد."
+        except Exception as exc:
+            return False, f"خطا در تنظیم پروکسی GNOME: {exc}"
+
+    if os.name == "nt":
+        try:
+            import ctypes
+            import winreg
+
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+                if enable:
+                    winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
+                    winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, f"{host}:{http_port}")
+                    winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, "localhost;127.*;10.*;192.168.*;<local>")
+                else:
+                    winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+            ctypes.windll.wininet.InternetSetOptionW(0, 39, 0, 0)
+            ctypes.windll.wininet.InternetSetOptionW(0, 37, 0, 0)
+            return True, (f"پروکسی ویندوز روی {host}:{http_port} فعال شد." if enable else "پروکسی ویندوز غیرفعال شد.")
+        except Exception as exc:
+            return False, f"خطا در تنظیم پروکسی ویندوز: {exc}"
+
+    if sys.platform == "darwin" and shutil.which("networksetup"):
+        try:
+            services = subprocess.check_output(["networksetup", "-listallnetworkservices"], text=True).splitlines()
+            targets = [s.strip() for s in services if s.strip() in ("Wi-Fi", "Ethernet")]
+            for svc in targets:
+                if enable:
+                    subprocess.run(["networksetup", "-setwebproxy", svc, host, str(http_port)], check=False)
+                    subprocess.run(["networksetup", "-setsecurewebproxy", svc, host, str(http_port)], check=False)
+                    subprocess.run(["networksetup", "-setsocksfirewallproxy", svc, host, str(socks_port)], check=False)
+                else:
+                    subprocess.run(["networksetup", "-setwebproxystate", svc, "off"], check=False)
+                    subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "off"], check=False)
+                    subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], check=False)
+            return True, (f"پروکسی macOS روی {host}:{http_port} فعال شد." if enable else "پروکسی macOS غیرفعال شد.")
+        except Exception as exc:
+            return False, f"خطا در تنظیم پروکسی macOS: {exc}"
+
+    return False, "سیستم‌عامل فعلی برای تنظیم خودکار پروکسی پشتیبانی نشد."
+
+
 class RelayManager:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.proc: subprocess.Popen[str] | None = None
         self.logs: collections.deque[str] = collections.deque(maxlen=250)
         self.started_at: str | None = None
+        self.system_proxy_on: bool = False
         self.local_state = self._load_state()
 
     def _load_state(self) -> dict[str, Any]:
@@ -141,44 +211,70 @@ class RelayManager:
         with self.lock:
             return self.proc is not None and self.proc.poll() is None
 
-    def start(self) -> tuple[bool, str]:
+    def start(self, connect_system_proxy: bool = False) -> tuple[bool, str]:
         cfg = sg.load_or_init_config()
         script_id = str(cfg.get("script_id", "")).strip()
         script_ids = cfg.get("script_ids") or []
         if (not script_id or "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" in script_id) and not script_ids:
             return False, "ابتدا Deployment ID را در بخش تنظیمات وارد و ذخیره کنید."
 
-        with self.lock:
-            if self.proc is not None and self.proc.poll() is None:
-                return False, "پراکسی هم‌اکنون در حال اجرا است."
+        already_running = self.is_running()
+        if not already_running:
+            with self.lock:
+                py = _find_python()
+                cmd = [py, str(ROOT / "main.py")]
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(ROOT),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                    )
+                except Exception as exc:
+                    return False, f"خطا در اجرای پراکسی: {exc}"
 
-            py = _find_python()
-            cmd = [py, str(ROOT / "main.py")]
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(ROOT),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-            except Exception as exc:
-                return False, f"خطا در اجرای پراکسی: {exc}"
+                self.proc = proc
+                self.started_at = datetime.datetime.now(IR_TZ).strftime("%H:%M:%S")
+                self.logs.append(f"[{self.started_at}] [Dashboard] Starting: {' '.join(cmd)}")
+                t = threading.Thread(target=self._reader_thread, args=(proc,), daemon=True)
+                t.start()
 
-            self.proc = proc
-            self.started_at = datetime.datetime.now(IR_TZ).strftime("%H:%M:%S")
-            self.logs.append(f"[{self.started_at}] [Dashboard] Starting: {' '.join(cmd)}")
-            t = threading.Thread(target=self._reader_thread, args=(proc,), daemon=True)
-            t.start()
-        return True, "پراکسی با موفقیت راه‌اندازی شد."
+        if connect_system_proxy:
+            p_ok, p_msg = _set_system_proxy(
+                True,
+                host="127.0.0.1",
+                http_port=int(cfg.get("http_port", 8085)),
+                socks_port=int(cfg.get("socks5_port", 1080)),
+            )
+            with self.lock:
+                self.system_proxy_on = p_ok
+            self.append_log(f"[Dashboard] {p_msg}")
+            if already_running:
+                return p_ok, p_msg
+            return True, f"پراکسی شروع شد. {p_msg}"
+
+        if already_running:
+            return False, "پراکسی هم‌اکنون در حال اجرا است."
+        return True, "پراکسی شروع شد (تنظیمات پروکسی سیستم دست‌نخورده ماند)."
 
     def stop(self) -> tuple[bool, str]:
+        proxy_msg = ""
+        if self.system_proxy_on:
+            p_ok, p_msg = _set_system_proxy(False)
+            with self.lock:
+                self.system_proxy_on = False
+            proxy_msg = f" {p_msg}"
+            self.append_log(f"[Dashboard] {p_msg}")
+
         with self.lock:
             proc = self.proc
             if proc is None or proc.poll() is not None:
                 self.proc = None
                 self.started_at = None
+                if proxy_msg:
+                    return True, f"پروکسی سیستم خاموش شد.{proxy_msg}"
                 return False, "پراکسی در حال اجرا نیست."
             try:
                 if os.name == "nt":
@@ -196,7 +292,7 @@ class RelayManager:
             self.started_at = None
             self._save_state()
         self.append_log("[Dashboard] Proxy stopped by user.")
-        return True, "اتصال قطع و پراکسی متوقف شد."
+        return True, f"اتصال قطع و پراکسی متوقف شد.{proxy_msg}"
 
     def run_cli_action(self, flag: str, label: str) -> tuple[bool, str]:
         py = _find_python()
@@ -309,6 +405,7 @@ class RelayManager:
             running = self.proc is not None and self.proc.poll() is None
             return {
                 "running": running,
+                "system_proxy_on": self.system_proxy_on,
                 "started_at": self.started_at,
                 "config": cfg,
                 "profiles": profiles,
@@ -401,14 +498,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card">
       <h2>کنترل اتصال</h2>
       <div class="subtitle">HTTP Proxy: <code>127.0.0.1:<span id="httpPortLbl">8085</span></code> | SOCKS5: <code>127.0.0.1:<span id="socksPortLbl">1080</span></code></div>
+      <div class="subtitle" style="margin-top:4px">پروکسی سیستم: <strong id="sysProxyLbl">خاموش</strong></div>
       <div class="row">
-        <button class="ok" onclick="apiAction('/api/start')">اتصال (Start)</button>
+        <button class="primary" onclick="apiAction('/api/start')" title="فقط سرور پراکسی را روی 127.0.0.1 روشن می‌کند (مناسب افزونه FoxyProxy/SwitchyOmega)">شروع پروکسی</button>
+        <button class="ok" onclick="apiAction('/api/start-connect')" title="هم سرور را روشن می‌کند و هم پروکسی کل سیستم را خودکار ست می‌کند">شروع و اتصال پروکسی</button>
         <button class="danger" onclick="apiAction('/api/stop')">قطع اتصال (Stop)</button>
-        <button onclick="apiAction('/api/quota/sync')">همگام‌سازی سهمیه</button>
       </div>
       <div class="row">
+        <button onclick="apiAction('/api/quota/sync')">همگام‌سازی سهمیه</button>
         <button onclick="apiAction('/api/scan')">اسکن IP سریع گوگل</button>
         <button onclick="apiAction('/api/install-cert')">نصب گواهی CA</button>
+      </div>
+      <div class="subtitle" style="margin-top:8px;font-size:0.8rem">
+        <strong>تفاوت دو دکمه:</strong> «شروع پروکسی» فقط سرویس محلی را روشن می‌کند (تنظیمات سیستم عوض نمی‌شود). «شروع و اتصال پروکسی» علاوه بر روشن کردن سرویس، پروکسی کل سیستم را هم خودکار ست می‌کند و با زدن «قطع اتصال» خودکار به حالت اول برمی‌گرداند.
       </div>
     </div>
 
@@ -542,6 +644,7 @@ async function refresh(forceForm=false) {
     state = d;
     document.getElementById('dot').className = 'dot' + (d.running ? ' on' : '');
     document.getElementById('statusText').textContent = d.running ? `متصل (از ${d.started_at})` : 'قطع';
+    document.getElementById('sysProxyLbl').textContent = d.system_proxy_on ? 'فعال (خودکار)' : 'خاموش';
     document.getElementById('httpPortLbl').textContent = d.config.http_port;
     document.getElementById('socksPortLbl').textContent = d.config.socks5_port;
     document.getElementById('usedNum').textContent = d.quota.used;
@@ -613,7 +716,12 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path == "/api/start":
-            ok, msg = MANAGER.start()
+            ok, msg = MANAGER.start(connect_system_proxy=False)
+            self._send_json({"ok": ok, "message": msg})
+            return
+
+        if self.path == "/api/start-connect":
+            ok, msg = MANAGER.start(connect_system_proxy=True)
             self._send_json({"ok": ok, "message": msg})
             return
 
