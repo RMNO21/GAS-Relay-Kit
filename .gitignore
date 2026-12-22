@@ -1,0 +1,23 @@
+# Secrets and personal generated configs — NEVER commit these
+config.json
+apps_script/Code.generated.gs
+apps_script/Code.safe.gs
+dashboard_state.json
+ca/
+*.key
+*.pem
+*.crt
+
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
