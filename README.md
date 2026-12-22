@@ -38,6 +38,16 @@ chmod +x *.sh
 1. Run `install_windows.bat` (requires Python 3.10+ in `PATH`).
 2. Run `start_dashboard.bat` (opens `http://127.0.0.1:8088`).
 
+## Troubleshooting
+- **`NET::ERR_CERT_AUTHORITY_INVALID` in browser:** The proxy is working, but your browser doesn't trust `ca/ca.crt` yet.
+  - **Chrome/Chromium (no `sudo`):** Open `chrome://certificate-manager/localcerts/usercerts` (or *Settings → Privacy and security → Security → Manage certificates → Authorities*), click **Import**, select `ca/ca.crt`, and check *Trust this certificate for identifying websites*.
+  - **System-wide (Linux):** Run `sudo .venv/bin/python main.py --install-cert`, then restart your browser.
+- **`HTTP 403 Forbidden` / `Access Denied — Drive` even with `Anyone`:** Common Google multi-account (`/u/1/`, `/u/2/`) bug. Run `doGet` once in the editor to finalize authorization, create a **New deployment**, and verify the `/exec` URL opens `Service Active` in an **Incognito** window (or deploy from an Incognito window signed into only that account).
+- **`CONN_REFUSED` on `127.0.0.1:1080` / `8085`:** Make sure the proxy is started in the dashboard and wait ~10–20s for warmup. If using Hiddify/v2rayN, add it as a **SOCKS5/HTTP proxy outbound** (not a subscription URL).
+- **Dashboard `Start Proxy` vs `Start & Connect Proxy`:** *Start Proxy* only opens `127.0.0.1:8085`/`1080` (great for FoxyProxy/SwitchyOmega). *Start & Connect Proxy* also sets the OS system proxy automatically and restores it on *Stop*.
+
+Full Persian troubleshooting guide: [GUIDE_FA.md](GUIDE_FA.md#رفع-مشکلات-رایج-troubleshooting)
+
 ## Security Notice
 - **Never commit** `config.json`, `apps_script/Code.generated.gs`, `apps_script/Code.safe.gs`, or `ca/`. They are already excluded in `.gitignore`.
 - Always deploy Google Apps Script on a **secondary Google account**, never your primary account.
