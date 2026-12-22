@@ -222,11 +222,12 @@ class RelayManager:
         if not already_running:
             with self.lock:
                 py = _find_python()
-                cmd = [py, str(ROOT / "main.py")]
+                cmd = [py, str(ROOT / "main.py"), "--no-cert-check"]
                 try:
                     proc = subprocess.Popen(
                         cmd,
                         cwd=str(ROOT),
+                        stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                         text=True,
