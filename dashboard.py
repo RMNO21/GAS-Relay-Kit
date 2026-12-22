@@ -214,41 +214,82 @@ class RelayManager:
             self.append_log(f"[Dashboard] {label} error: {exc}")
             return False, f"خطا در {label}: {exc}"
 
+    @staticmethod
+    def _extract_gas_json(raw: str) -> dict[str, Any]:
+        # Case 1: raw JSON
+        stripped = raw.strip()
+        if stripped.startswith("{"):
+            return json.loads(stripped)
+        # Case 2: HtmlService wrapper with hex-escaped userHtml (\x22, \x7b, \x7d, etc.)
+        m_hex = re.search(r'\\x22userHtml\\x22:\\x22(.*?)\\x22,\\x22ncc\\x22', raw, re.DOTALL)
+        if m_hex:
+            # Decode \xNN escapes once for the outer JS string, then unescape inner JSON string
+            outer = bytes(m_hex.group(1), "utf-8").decode("unicode_escape")
+            inner = json.loads(f'"{outer}"') if outer.startswith('\\"') or '\\"' in outer else outer
+            return json.loads(inner)
+        # Case 3: standard quoted userHtml
+        m_uh = re.search(r'"userHtml"\s*:\s*"((?:\\.|[^"\\])*)"', raw)
+        if m_uh:
+            inner = json.loads('"' + m_uh.group(1) + '"')
+            return json.loads(inner)
+        raise ValueError("پاسخ معتبر JSON از گوگل اسکریپت دریافت نشد.")
+
     def sync_remote_quota(self) -> tuple[bool, str]:
         cfg = sg.load_or_init_config()
-        script_id = str(cfg.get("script_id", "")).strip()
-        if not script_id or "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" in script_id:
+        sids = cfg.get("script_ids") or ([cfg.get("script_id", "")] if cfg.get("script_id") else [])
+        sids = [str(s).strip() for s in sids if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]
+        if not sids:
             return False, "Deployment ID تنظیم نشده است."
-        url = f"https://script.google.com/macros/s/{script_id}/exec"
+
+        total_used = 0
+        total_limit = 0
+        ok_count = 0
+        details = []
+        errors = []
         payload = json.dumps({"k": cfg.get("auth_key", ""), "action": "status"}).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-            # HtmlService may wrap JSON in HTML; extract the first JSON object
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if not m:
-                raise ValueError("پاسخ معتبر JSON از گوگل اسکریپت دریافت نشد.")
-            data = json.loads(m.group(0))
-            if data.get("e"):
-                raise ValueError(str(data["e"]))
-            with self.lock:
-                self._ensure_day()
-                self.local_state["used_remote"] = int(data.get("used", 0))
+
+        for idx, sid in enumerate(sids, 1):
+            url = f"https://script.google.com/macros/s/{sid}/exec"
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                data = self._extract_gas_json(raw)
+                if data.get("e"):
+                    raise ValueError(str(data["e"]))
+                u = int(data.get("used", 0))
+                lim = int(data.get("limit", cfg.get("daily_cap", 16000)))
+                total_used += u
+                total_limit += lim
+                ok_count += 1
+                details.append({"account": idx, "id_short": sid[:10] + "…", "used": u, "limit": lim, "ok": True})
+            except Exception as exc:
+                errors.append(f"اکانت {idx}: {exc}")
+                details.append({"account": idx, "id_short": sid[:10] + "…", "error": str(exc), "ok": False})
+
+        with self.lock:
+            self._ensure_day()
+            if ok_count > 0:
+                self.local_state["used_remote"] = total_used
+                self.local_state["limit_remote"] = total_limit
+                self.local_state["accounts"] = details
                 self.local_state["last_sync"] = datetime.datetime.now(IR_TZ).strftime("%H:%M:%S")
-                self.local_state["last_sync_error"] = None
-                self._save_state()
-            return True, f"همگام‌سازی انجام شد: {data.get('used', 0)} از {data.get('limit', cfg.get('daily_cap'))} مصرف شده."
-        except Exception as exc:
-            with self.lock:
-                self.local_state["last_sync_error"] = str(exc)
-                self._save_state()
-            return False, f"خطا در همگام‌سازی با گوگل (یا اسکریپت قدیمی است): {exc}"
+                self.local_state["last_sync_error"] = "; ".join(errors) if errors else None
+            else:
+                self.local_state["accounts"] = details
+                self.local_state["last_sync_error"] = "; ".join(errors)
+            self._save_state()
+
+        if ok_count == len(sids):
+            return True, f"همه {ok_count} اکانت همگام شدند: {total_used} از {total_limit} مصرف شده."
+        if ok_count > 0:
+            return True, f"{ok_count}/{len(sids)} اکانت متصل ({total_used}/{total_limit}). خطا: {'; '.join(errors)}"
+        return False, f"خطا در همگام‌سازی: {'; '.join(errors)}"
 
     def status_payload(self) -> dict[str, Any]:
         cfg = sg.load_or_init_config()
@@ -257,9 +298,12 @@ class RelayManager:
         with self.lock:
             self._ensure_day()
             used_remote = self.local_state.get("used_remote")
+            limit_remote = self.local_state.get("limit_remote")
             used_local = int(self.local_state.get("used_local", 0))
             used = int(used_remote) if used_remote is not None else used_local
-            cap = int(cfg.get("daily_cap", 16000))
+            sids = cfg.get("script_ids") or ([cfg.get("script_id")] if cfg.get("script_id") else [])
+            n_accounts = max(1, len([s for s in sids if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]))
+            cap = int(limit_remote) if limit_remote is not None else int(cfg.get("daily_cap", 16000)) * n_accounts
             remaining = max(0, cap - used)
             pct = min(100.0, round((used / cap) * 100.0, 1)) if cap > 0 else 0.0
             running = self.proc is not None and self.proc.poll() is None
@@ -275,6 +319,7 @@ class RelayManager:
                     "limit": cap,
                     "remaining": remaining,
                     "pct": pct,
+                    "accounts": self.local_state.get("accounts", []),
                     "source": "google" if used_remote is not None else "local",
                     "last_sync": self.local_state.get("last_sync"),
                     "last_sync_error": self.local_state.get("last_sync_error"),
