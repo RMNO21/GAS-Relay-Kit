@@ -253,14 +253,17 @@ jobs:
             (cd "$staging" && zip -qr "../release-assets/${archive}" .)
 
             # Generate checksum
-            python3 << EOF
-import hashlib
-from pathlib import Path
-archive_file = Path("release-assets") / "$archive"
-sha256_sum = hashlib.sha256(archive_file.read_bytes()).hexdigest()
-checksum_file = archive_file.with_suffix(archive_file.suffix + ".sha256")
-checksum_file.write_text(f"{sha256_sum}  $archive\\n")
-EOF
+            ARCHIVE_NAME="$archive" python3 - <<'PY'
+            import hashlib
+            import os
+            from pathlib import Path
+
+            archive_name = os.environ["ARCHIVE_NAME"]
+            archive_file = Path("release-assets") / archive_name
+            sha256_sum = hashlib.sha256(archive_file.read_bytes()).hexdigest()
+            checksum_file = archive_file.with_suffix(archive_file.suffix + ".sha256")
+            checksum_file.write_text(f"{sha256_sum}  {archive_name}\n", encoding="utf-8")
+            PY
             echo "✓ Packaged: $archive"
           done
           
