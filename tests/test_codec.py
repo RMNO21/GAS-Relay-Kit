@@ -30,7 +30,8 @@ class CodecTests(unittest.TestCase):
         raw = b"hello through compression"
         gzip_body = gzip.compress(raw)
         zlib_body = zlib.compress(raw)
-        raw_deflate_body = zlib.compress(raw, wbits=-zlib.MAX_WBITS)
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        raw_deflate_body = compressor.compress(raw) + compressor.flush()
 
         self.assertEqual(codec.decode(gzip_body, "gzip"), raw)
         self.assertEqual(codec.decode(zlib_body, "deflate"), raw)
