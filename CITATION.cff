@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "GAS-Relay-Kit: Offline-Ready Google Apps Script Relay Toolkit"
+message: "If you use or reference GAS-Relay-Kit in your work, please cite it using the metadata below."
+type: software
+authors:
+  - given-names: Raman
+    family-names: Tondro
+    alias: RMNO21
+    email: tondroraman83@gmail.com
+    orcid: "https://orcid.org/0009-0008-3052-1874"
+    affiliation: "Shiraz University"
+repository-code: "https://github.com/RMNO21/GAS-Relay-Kit"
+url: "https://rmno21.github.io/projects/gas-relay-kit.html"
+license: MIT
+keywords:
+  - google-apps-script
+  - relay
+  - offline-first
+  - dashboard
+  - python
+  - automation
