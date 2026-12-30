@@ -208,8 +208,8 @@ jobs:
                 echo "Installing build dependencies..."
                 apk add --no-cache python3 py3-pip make gcc musl-dev openssl-dev libffi-dev rust cargo
                 echo "Installing Python packages..."
-                python3 -m pip install --upgrade pip pyinstaller
-                pip install -r requirements.txt
+                python3 -m pip install --break-system-packages --upgrade pip pyinstaller
+                pip install --break-system-packages -r requirements.txt
                 echo "Building binary for '"'"'${arch}'"'"'..."
                 pyinstaller --noconfirm --clean --onefile --name MasterHttpRelayVPN --paths src main.py
               '
@@ -254,16 +254,16 @@ jobs:
 
             # Generate checksum
             ARCHIVE_NAME="$archive" python3 - <<'PY'
-            import hashlib
-            import os
-            from pathlib import Path
+          import hashlib
+          import os
+          from pathlib import Path
 
-            archive_name = os.environ["ARCHIVE_NAME"]
-            archive_file = Path("release-assets") / archive_name
-            sha256_sum = hashlib.sha256(archive_file.read_bytes()).hexdigest()
-            checksum_file = archive_file.with_suffix(archive_file.suffix + ".sha256")
-            checksum_file.write_text(f"{sha256_sum}  {archive_name}\n", encoding="utf-8")
-            PY
+          archive_name = os.environ["ARCHIVE_NAME"]
+          archive_file = Path("release-assets") / archive_name
+          sha256_sum = hashlib.sha256(archive_file.read_bytes()).hexdigest()
+          checksum_file = archive_file.with_suffix(archive_file.suffix + ".sha256")
+          checksum_file.write_text(f"{sha256_sum}  {archive_name}\n", encoding="utf-8")
+          PY
             echo "✓ Packaged: $archive"
           done
           
