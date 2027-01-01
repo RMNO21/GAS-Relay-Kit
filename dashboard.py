@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -243,18 +244,29 @@ class RelayManager:
                 t.start()
 
         if connect_system_proxy:
-            p_ok, p_msg = _set_system_proxy(
-                True,
-                host="127.0.0.1",
-                http_port=int(cfg.get("http_port", 8085)),
-                socks_port=int(cfg.get("socks5_port", 1080)),
-            )
+            http_port = int(cfg.get("http_port", 8085))
+            socks_port = int(cfg.get("socks5_port", 1080))
+            # Wait for the local proxy listener to actually open before flipping OS proxy
+            ready = False
+            deadline = datetime.datetime.now().timestamp() + 25.0
+            while datetime.datetime.now().timestamp() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", http_port), timeout=0.5):
+                        ready = True
+                        break
+                except OSError:
+                    if not self.is_running():
+                        break
+                    threading.Event().wait(0.35)
+            if not ready:
+                return False, "پراکسی نتوانست روی پورت محلی بالا بیاید؛ لاگ‌ها را بررسی کنید."
+            p_ok, p_msg = _set_system_proxy(True, host="127.0.0.1", http_port=http_port, socks_port=socks_port)
             with self.lock:
                 self.system_proxy_on = p_ok
             self.append_log(f"[Dashboard] {p_msg}")
             if already_running:
                 return p_ok, p_msg
-            return True, f"پراکسی شروع شد. {p_msg}"
+            return True, f"پراکسی کامل متصل شد. {p_msg}"
 
         if already_running:
             return False, "پراکسی هم‌اکنون در حال اجرا است."
@@ -435,148 +447,136 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>داشبورد مدیریت GAS-Relay-Kit</title>
+<title>GAS-Relay</title>
 <style>
   :root {
-    --bg: #0f172a; --card: #1e293b; --muted: #94a3b8; --text: #f1f5f9;
-    --border: #334155; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+    --bg: #0b1120; --card: #131c31; --muted: #94a3b8; --text: #f8fafc;
+    --border: #26324d; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, "Vazirmatn", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
-  .wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
-  h1 { margin: 0; font-size: 1.45rem; }
-  .subtitle { color: var(--muted); font-size: 0.9rem; }
-  .status-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-weight: 600; font-size: 0.9rem; border: 1px solid var(--border); background: var(--card); }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 24px 16px; }
+  .hero { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 28px 20px; text-align: center; margin-bottom: 16px; }
+  .state-badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: 0.9rem; font-weight: 600; background: #1e293b; border: 1px solid var(--border); margin-bottom: 16px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
-  .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 16px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
-  .card h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
-  .big-num { font-size: 1.9rem; font-weight: 700; margin: 4px 0; }
-  .bar { height: 12px; background: #0b1220; border-radius: 999px; overflow: hidden; margin: 10px 0; border: 1px solid var(--border); }
-  .bar > div { height: 100%; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width 0.3s ease; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 12px var(--ok); }
+  .power-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 100%; max-width: 360px; padding: 18px 24px; border-radius: 16px;
+    font-size: 1.15rem; font-weight: 700; cursor: pointer; border: 2px solid transparent;
+    color: #fff; background: linear-gradient(135deg, #16a34a, #15803d); font-family: inherit;
+    box-shadow: 0 10px 25px rgba(22, 163, 74, 0.25); transition: 0.15s;
+  }
+  .power-btn.on { background: linear-gradient(135deg, #dc2626, #991b1b); box-shadow: 0 10px 25px rgba(220, 38, 38, 0.25); }
+  .power-btn:disabled { opacity: 0.65; cursor: wait; }
+  .sub-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+  .meta { color: var(--muted); font-size: 0.85rem; margin-top: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; margin-bottom: 14px; }
+  .bar { height: 10px; background: #090f1d; border-radius: 999px; overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--border); }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width 0.3s; }
   .bar > div.warn { background: var(--warn); }
   .bar > div.danger { background: var(--danger); }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  button { cursor: pointer; border: 1px solid var(--border); border-radius: 10px; padding: 9px 15px; font-size: 0.9rem; font-weight: 600; color: var(--text); background: #273449; transition: 0.15s; font-family: inherit; }
+  .profiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+  .pbtn { background: #1a2640; border: 1px solid var(--border); color: var(--text); padding: 10px 8px; border-radius: 12px; cursor: pointer; font-family: inherit; font-weight: 600; font-size: 0.88rem; }
+  .pbtn.active { border-color: var(--accent); background: #0f304a; color: #7dd3fc; }
+  button { cursor: pointer; border: 1px solid var(--border); border-radius: 10px; padding: 8px 13px; font-size: 0.86rem; font-weight: 600; color: var(--text); background: #1f2d47; font-family: inherit; }
   button:hover { filter: brightness(1.12); }
   button.primary { background: #0284c7; border-color: #38bdf8; }
   button.ok { background: #15803d; border-color: #22c55e; }
-  button.danger { background: #b91c1c; border-color: #ef4444; }
-  .profiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-  .pcard { border: 1px solid var(--border); border-radius: 12px; padding: 14px; background: #162032; cursor: pointer; transition: 0.15s; }
-  .pcard.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: #13283d; }
-  .pcard h3 { margin: 0 0 6px; font-size: 1rem; }
-  .pcard p { margin: 0; font-size: 0.85rem; color: var(--muted); }
-  .badge { display: inline-block; font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; background: #334155; }
-  .badge.safe { background: #14532d; color: #86efac; }
-  .badge.recommended { background: #0c4a6e; color: #7dd3fc; }
-  .badge.power { background: #7f1d1d; color: #fca5a5; }
-  label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
-  input[type=text], input[type=number], textarea, select {
-    width: 100%; background: #0b1220; border: 1px solid var(--border); color: var(--text);
-    border-radius: 8px; padding: 8px 10px; font-family: ui-monospace, monospace; font-size: 0.88rem;
+  details { background: var(--card); border: 1px solid var(--border); border-radius: 16px; margin-bottom: 14px; overflow: hidden; }
+  summary { cursor: pointer; padding: 15px 18px; font-weight: 700; color: var(--accent); list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  .dbody { padding: 0 18px 18px; border-top: 1px solid var(--border); }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
+  label { display: block; font-size: 0.82rem; color: var(--muted); margin: 8px 0 4px; }
+  input[type=text], input[type=number] {
+    width: 100%; background: #090f1d; border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 8px 10px; font-family: ui-monospace, monospace; font-size: 0.85rem;
   }
-  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-  .checks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; }
   .checks label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); margin: 0; cursor: pointer; }
-  pre { background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 12px; max-height: 240px; overflow: auto; direction: ltr; text-align: left; font-size: 0.8rem; color: #cbd5e1; }
-  .toast { position: fixed; bottom: 18px; left: 18px; background: #0f172a; border: 1px solid var(--accent); padding: 10px 16px; border-radius: 10px; font-size: 0.9rem; display: none; z-index: 99; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  pre { background: #090f1d; border: 1px solid var(--border); border-radius: 10px; padding: 10px; max-height: 200px; overflow: auto; direction: ltr; text-align: left; font-size: 0.78rem; color: #cbd5e1; margin-top: 10px; }
+  .toast { position: fixed; bottom: 18px; left: 18px; background: #0f172a; border: 1px solid var(--accent); padding: 10px 16px; border-radius: 10px; font-size: 0.88rem; display: none; z-index: 99; max-width: 90vw; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <div>
-      <h1>داشبورد آفلاین GAS-Relay-Kit</h1>
-      <div class="subtitle">مدیریت سهمیه، پروفایل‌های مصرف، اتصال و تولید خودکار Google Apps Script</div>
-    </div>
-    <div class="status-pill"><span id="dot" class="dot"></span><span id="statusText">در حال بررسی...</span></div>
-  </header>
-
-  <div class="grid">
-    <div class="card">
-      <h2>کنترل اتصال</h2>
-      <div class="subtitle">HTTP Proxy: <code>127.0.0.1:<span id="httpPortLbl">8085</span></code> | SOCKS5: <code>127.0.0.1:<span id="socksPortLbl">1080</span></code></div>
-      <div class="subtitle" style="margin-top:4px">پروکسی سیستم: <strong id="sysProxyLbl">خاموش</strong></div>
-      <div class="row">
-        <button class="primary" onclick="apiAction('/api/start')" title="فقط سرور پراکسی را روی 127.0.0.1 روشن می‌کند (مناسب افزونه FoxyProxy/SwitchyOmega)">شروع پروکسی</button>
-        <button class="ok" onclick="apiAction('/api/start-connect')" title="هم سرور را روشن می‌کند و هم پروکسی کل سیستم را خودکار ست می‌کند">شروع و اتصال پروکسی</button>
-        <button class="danger" onclick="apiAction('/api/stop')">قطع اتصال (Stop)</button>
-      </div>
-      <div class="row">
-        <button onclick="apiAction('/api/quota/sync')">همگام‌سازی سهمیه</button>
-        <button onclick="apiAction('/api/scan')">اسکن IP سریع گوگل</button>
-        <button onclick="apiAction('/api/install-cert')">نصب گواهی CA</button>
-      </div>
-      <div class="subtitle" style="margin-top:8px;font-size:0.8rem">
-        <strong>تفاوت دو دکمه:</strong> «شروع پروکسی» فقط سرویس محلی را روشن می‌کند (تنظیمات سیستم عوض نمی‌شود). «شروع و اتصال پروکسی» علاوه بر روشن کردن سرویس، پروکسی کل سیستم را هم خودکار ست می‌کند و با زدن «قطع اتصال» خودکار به حالت اول برمی‌گرداند.
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>مصرف و سهمیه امروز</h2>
-      <div class="big-num"><span id="usedNum">0</span> / <span id="limitNum">16000</span></div>
-      <div class="subtitle">باقیمانده: <strong id="remNum">16000</strong> درخواست | منبع: <span id="srcLbl">محلی</span></div>
-      <div class="bar"><div id="quotaBar" style="width:0%"></div></div>
-      <div class="subtitle">زمان ریست بعدی سهمیه گوگل: <strong id="resetTime">--:--</strong> (به وقت تهران) — شمارش معکوس: <code id="countdown">--:--:--</code></div>
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom:16px">
-    <h2>پروفایل‌های آماده مصرف</h2>
-    <div class="profiles" id="profilesBox"></div>
-  </div>
-
-  <div class="card" style="margin-bottom:16px">
-    <h2>تنظیمات کامل (اختیار دست شماست)</h2>
-    <div class="form-grid">
-      <div><label>Deployment ID (script_id)</label><input type="text" id="script_id" placeholder="AKfycb..."></div>
-      <div><label>سقف مصرف روزانه (daily_cap)</label><input type="number" id="daily_cap" min="100" max="100000"></div>
-      <div><label>اتصالات همزمان HTTP/2</label><input type="number" id="h2_connections" min="1" max="8"></div>
-      <div><label>آی‌پی فرانت گوگل (google_ip)</label><input type="text" id="google_ip"></div>
-      <div><label>پورت HTTP</label><input type="number" id="http_port"></div>
-      <div><label>پورت SOCKS5</label><input type="number" id="socks5_port"></div>
-      <div><label>دامنه Front</label><input type="text" id="front_domain"></div>
-      <div><label>کلید احراز هویت (auth_key)</label><input type="text" id="auth_key"></div>
-    </div>
-    <label>چند Deployment ID (اختیاری - با کاما جدا کنید برای اکانت‌های چندگانه)</label>
-    <input type="text" id="script_ids" placeholder="ID1, ID2, ID3">
-    <label>دامنه‌های مستقیم / بدون پروکسی (direct_hosts - با کاما جدا کنید)</label>
-    <input type="text" id="direct_hosts">
-    <div class="checks">
-      <label><input type="checkbox" id="youtube_via_relay"> باز بودن یوتیوب از رله</label>
-      <label><input type="checkbox" id="enforce_soft_cap"> اعمال سقف نرم داخل اسکریپت گوگل</label>
-      <label><input type="checkbox" id="enable_batch"> فعال بودن Batching</label>
-      <label><input type="checkbox" id="enable_sub_batch"> فعال بودن Sub-Batch</label>
-      <label><input type="checkbox" id="block_ads"> مسدودسازی تبلیغات و تله‌متری</label>
-      <label><input type="checkbox" id="lan_sharing"> اشتراک در شبکه محلی (LAN)</label>
-    </div>
-    <div class="row">
-      <button class="primary" onclick="saveConfig()">ذخیره تنظیمات</button>
-      <button onclick="genKey()">ساخت کلید جدید (AUTH_KEY)</button>
-      <button class="ok" onclick="generateScript()">تولید فایل شخصی‌سازی‌شده Code.generated.gs</button>
-      <button onclick="downloadScript()">دانلود Code.generated.gs</button>
+  <div class="hero">
+    <div class="state-badge"><span id="dot" class="dot"></span><span id="statusText">در حال بررسی...</span></div><br>
+    <button id="powerBtn" class="power-btn" onclick="togglePower()">روشن کردن و اتصال کل سیستم</button>
+    <div class="meta">پروکسی سیستم: <strong id="sysProxyLbl">خاموش</strong> | آدرس محلی: <code>127.0.0.1:<span id="httpPortLbl">8085</span></code></div>
+    <div class="sub-actions">
+      <button onclick="apiAction('/api/start')">فقط روشن کردن پراکسی (بدون تغییر سیستم)</button>
+      <button onclick="apiAction('/api/quota/sync')">بررسی و همگام‌سازی سهمیه</button>
     </div>
   </div>
 
   <div class="card">
-    <h2>لاگ‌های زنده</h2>
-    <pre id="logsBox">در انتظار لاگ...</pre>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+      <strong>سهمیه امروز: <span id="usedNum">0</span> / <span id="limitNum">48000</span></strong>
+      <span style="color:var(--muted);font-size:0.84rem">باقیمانده: <strong id="remNum" style="color:var(--text)">48000</strong> | ریست: <strong id="resetTime">--:--</strong> (<code id="countdown">--:--:--</code>)</span>
+    </div>
+    <div class="bar"><div id="quotaBar" style="width:0%"></div></div>
+    <div class="profiles" id="profilesBox"></div>
   </div>
+
+  <details>
+    <summary>⚙️ تنظیمات (اختیاری — از پیش روی پیشنهادی ست شده)</summary>
+    <div class="dbody">
+      <div class="form-grid">
+        <div><label>سقف مصرف روزانه هر اکانت</label><input type="number" id="daily_cap" min="100" max="100000"></div>
+        <div><label>اتصالات همزمان HTTP/2</label><input type="number" id="h2_connections" min="1" max="8"></div>
+        <div><label>آی‌پی فرانت گوگل</label><input type="text" id="google_ip"></div>
+        <div><label>دامنه Front</label><input type="text" id="front_domain"></div>
+        <div><label>پورت HTTP</label><input type="number" id="http_port"></div>
+        <div><label>پورت SOCKS5</label><input type="number" id="socks5_port"></div>
+      </div>
+      <label>Deployment ID ها (با کاما جدا شوند)</label>
+      <input type="text" id="script_ids" placeholder="ID1, ID2, ID3">
+      <label>دامنه‌های مستقیم / بدون فیلتر (با کاما جدا شوند)</label>
+      <input type="text" id="direct_hosts">
+      <label>کلید احراز هویت (auth_key — فقط در صورت تغییر اسکریپت گوگل عوض کنید)</label>
+      <input type="text" id="auth_key">
+      <div class="checks">
+        <label><input type="checkbox" id="youtube_via_relay"> باز بودن یوتیوب</label>
+        <label><input type="checkbox" id="enforce_soft_cap"> سقف نرم داخل اسکریپت گوگل</label>
+        <label><input type="checkbox" id="enable_batch"> Batching</label>
+        <label><input type="checkbox" id="enable_sub_batch"> Sub-Batch</label>
+        <label><input type="checkbox" id="block_ads"> مسدودسازی تبلیغات</label>
+        <label><input type="checkbox" id="lan_sharing"> اشتراک LAN</label>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="saveConfig()">ذخیره تنظیمات</button>
+        <button class="ok" onclick="apiAction('/api/generate-script')">تولید Code.generated.gs</button>
+        <button onclick="window.location.href='/api/download-script'">دانلود اسکریپت</button>
+        <button onclick="confirmGenKey()">ساخت کلید جدید (نیاز به دیپلوی مجدد)</button>
+      </div>
+    </div>
+  </details>
+
+  <details>
+    <summary>🛠️ ابزارها و لاگ‌های زنده</summary>
+    <div class="dbody">
+      <div class="row">
+        <button onclick="apiAction('/api/scan')">اسکن IP سریع گوگل</button>
+        <button onclick="apiAction('/api/install-cert')">نصب گواهی CA</button>
+      </div>
+      <pre id="logsBox">در انتظار لاگ...</pre>
+    </div>
+  </details>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
-let state = null;
+let isRunning = false;
 function showToast(msg, ok=true) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.style.borderColor = ok ? '#22c55e' : '#ef4444';
   el.style.display = 'block';
   clearTimeout(window._t);
-  window._t = setTimeout(() => el.style.display = 'none', 4000);
+  window._t = setTimeout(() => el.style.display = 'none', 4500);
 }
 async function apiAction(url, body=null) {
   const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
@@ -586,13 +586,33 @@ async function apiAction(url, body=null) {
   showToast(data.message || 'انجام شد', data.ok !== false);
   await refresh(true);
 }
+async function togglePower() {
+  const btn = document.getElementById('powerBtn');
+  btn.disabled = true;
+  try {
+    if (isRunning) {
+      await apiAction('/api/stop');
+    } else {
+      btn.textContent = 'در حال اتصال و آماده‌سازی...';
+      await apiAction('/api/start-connect');
+    }
+  } finally {
+    btn.disabled = false;
+    await refresh(false);
+  }
+}
+function confirmGenKey() {
+  if (confirm('اگر کلید جدید بسازید باید آن را دوباره روی هر ۳ اکانت گوگل دیپلوی کنید. مطمئن هستید؟')) {
+    apiAction('/api/new-key');
+  }
+}
 function fillForm(cfg) {
-  ['script_id','daily_cap','h2_connections','google_ip','http_port','socks5_port','front_domain','auth_key'].forEach(k => {
+  ['daily_cap','h2_connections','google_ip','http_port','socks5_port','front_domain','auth_key'].forEach(k => {
     const el = document.getElementById(k);
     if (el && document.activeElement !== el) el.value = cfg[k] ?? '';
   });
   const sids = document.getElementById('script_ids');
-  if (document.activeElement !== sids) sids.value = (cfg.script_ids || []).join(', ');
+  if (document.activeElement !== sids) sids.value = (cfg.script_ids || (cfg.script_id ? [cfg.script_id] : [])).join(', ');
   const dh = document.getElementById('direct_hosts');
   if (document.activeElement !== dh) dh.value = (cfg.direct_hosts || []).join(', ');
   ['youtube_via_relay','enforce_soft_cap','enable_batch','enable_sub_batch','block_ads','lan_sharing'].forEach(k => {
@@ -601,9 +621,10 @@ function fillForm(cfg) {
   });
 }
 async function saveConfig() {
+  const sids = document.getElementById('script_ids').value.split(',').map(s=>s.trim()).filter(Boolean);
   const body = {
-    script_id: document.getElementById('script_id').value.trim(),
-    script_ids: document.getElementById('script_ids').value.split(',').map(s=>s.trim()).filter(Boolean),
+    script_id: sids[0] || '',
+    script_ids: sids,
     daily_cap: parseInt(document.getElementById('daily_cap').value || '16000', 10),
     h2_connections: parseInt(document.getElementById('h2_connections').value || '2', 10),
     google_ip: document.getElementById('google_ip').value.trim(),
@@ -621,37 +642,36 @@ async function saveConfig() {
   };
   await apiAction('/api/config', body);
 }
-async function genKey() { await apiAction('/api/new-key'); }
-async function generateScript() { await apiAction('/api/generate-script'); }
-function downloadScript() { window.location.href = '/api/download-script'; }
-async function selectProfile(k) { await apiAction('/api/profile', { profile: k }); }
-
 function renderProfiles(profiles, activeKey) {
   const box = document.getElementById('profilesBox');
   box.innerHTML = '';
+  const shortLabels = { low_risk: 'ریسک کم', recommended: 'پیشنهادی', max_power: 'حداکثر قدرت' };
   Object.entries(profiles).forEach(([k, p]) => {
-    const div = document.createElement('div');
-    div.className = 'pcard' + (k === activeKey ? ' active' : '');
-    div.onclick = () => selectProfile(k);
-    div.innerHTML = `<span class="badge ${p.badge}">${k}</span><h3>${p.label}</h3><p>${p.description}</p>`;
-    box.appendChild(div);
+    const b = document.createElement('button');
+    b.className = 'pbtn' + (k === activeKey ? ' active' : '');
+    b.textContent = shortLabels[k] || p.label;
+    b.title = p.description;
+    b.onclick = () => apiAction('/api/profile', { profile: k });
+    box.appendChild(b);
   });
 }
-
 async function refresh(forceForm=false) {
   try {
     const r = await fetch('/api/status');
     const d = await r.json();
-    state = d;
-    document.getElementById('dot').className = 'dot' + (d.running ? ' on' : '');
-    document.getElementById('statusText').textContent = d.running ? `متصل (از ${d.started_at})` : 'قطع';
-    document.getElementById('sysProxyLbl').textContent = d.system_proxy_on ? 'فعال (خودکار)' : 'خاموش';
+    isRunning = !!d.running;
+    document.getElementById('dot').className = 'dot' + (isRunning ? ' on' : '');
+    document.getElementById('statusText').textContent = isRunning ? `متصل (از ${d.started_at})` : 'قطع';
+    document.getElementById('sysProxyLbl').textContent = d.system_proxy_on ? 'روشن (کل سیستم)' : 'خاموش';
+    const pbtn = document.getElementById('powerBtn');
+    if (!pbtn.disabled) {
+      pbtn.className = 'power-btn' + (isRunning ? ' on' : '');
+      pbtn.textContent = isRunning ? 'خاموش کردن و قطع اتصال' : 'روشن کردن و اتصال کل سیستم';
+    }
     document.getElementById('httpPortLbl').textContent = d.config.http_port;
-    document.getElementById('socksPortLbl').textContent = d.config.socks5_port;
     document.getElementById('usedNum').textContent = d.quota.used;
     document.getElementById('limitNum').textContent = d.quota.limit;
     document.getElementById('remNum').textContent = d.quota.remaining;
-    document.getElementById('srcLbl').textContent = d.quota.source === 'google' ? `گوگل (${d.quota.last_sync})` : 'تخمین محلی';
     document.getElementById('resetTime').textContent = d.quota.reset.next_reset_tehran_time;
     document.getElementById('countdown').textContent = d.quota.reset.countdown;
     const bar = document.getElementById('quotaBar');
