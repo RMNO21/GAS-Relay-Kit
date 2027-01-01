@@ -1,5 +1,5 @@
-import json
 import pathlib
+import socket
 import sys
 import unittest
 
@@ -65,6 +65,21 @@ class DesktopSupportTests(unittest.TestCase):
         cfg = sg.apply_profile_to_config(cfg, "max_power", profiles["max_power"])
         self.assertTrue(cfg["youtube_via_relay"])
         self.assertEqual(cfg["daily_cap"], 20000)
+
+    def test_find_free_port_falls_back_when_occupied(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+            busy_port = s.getsockname()[1]
+            chosen = relay_core.find_free_port(busy_port, span=10)
+            self.assertNotEqual(chosen, busy_port)
+            self.assertGreater(chosen, 1024)
+
+    def test_classify_error_fa(self):
+        self.assertEqual(relay_core.classify_error_fa("unauthorized")[0], "auth_mismatch")
+        self.assertEqual(relay_core.classify_error_fa("HTTP Error 403: Forbidden")[0], "forbidden_403")
+        self.assertEqual(relay_core.classify_error_fa("daily cap reached")[0], "quota_full")
+        self.assertEqual(relay_core.classify_error_fa("timed out")[0], "network")
 
 
 if __name__ == "__main__":

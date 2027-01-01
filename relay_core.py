@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared relay engine, OS proxy helper, CA helper, and quota tracker for GAS-Relay-Kit."""
+"""Shared relay engine, OS proxy helper, self-healing, CA helper, and quota tracker."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -74,7 +75,6 @@ def _find_python() -> str:
 
 
 def _build_proxy_cmd(extra_args: list[str] | None = None, *, include_config: bool = True) -> list[str]:
-    """Build subprocess command for both source checkouts and frozen PyInstaller binaries."""
     args = list(extra_args or [])
     if app_paths.is_frozen():
         cmd = [sys.executable, "--run-proxy"]
@@ -105,13 +105,57 @@ def _ensure_src_on_path() -> None:
         sys.path.insert(0, src_dir)
 
 
+def find_free_port(preferred: int, span: int = 25, exclude: set[int] | None = None) -> int:
+    """Return preferred port if bindable on 127.0.0.1, else next free port in range."""
+    skip = exclude or set()
+    candidates = [preferred] + [preferred + i for i in range(1, span + 1) if preferred + i <= 65535]
+    for port in candidates:
+        if port in skip or port < 1024:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def classify_error_fa(err: str) -> tuple[str, str]:
+    """Translate raw technical errors into plain-Persian actionable guidance."""
+    low = (err or "").lower()
+    if "unauthorized" in low:
+        return (
+            "auth_mismatch",
+            "کلید امنیتی با اسکریپت گوگل یکسان نیست؛ در تنظیمات ساده کد جدید را کپی و دوباره روی گوگل Deploy کنید.",
+        )
+    if "403" in low or "access denied" in low or "forbidden" in low:
+        return (
+            "forbidden_403",
+            "دسترسی اکانت روی Anyone نیست یا باگ چنداکانتی گوگل دارد؛ در پنجره ناشناس (Incognito) دوباره Deploy کنید.",
+        )
+    if "daily cap" in low or "too many times" in low or "quota" in low:
+        return (
+            "quota_full",
+            "سهمیه روزانه این اکانت پر شده است و در زمان ریست بعدی خودکار باز می‌شود.",
+        )
+    if any(k in low for k in ("timed out", "timeout", "connection refused", "name or service", "unreachable", "reset by peer", "urlopen error")):
+        return (
+            "network",
+            "مسیر ارتباط با گوگل پاسخ نداد؛ اتصال اینترنت پایه یا اسکن IP گوگل را بررسی کنید.",
+        )
+    return ("unknown", f"خطا: {err}")
+
+
 def is_ca_installed() -> bool:
     """Return True if the local MITM CA cert is already trusted by the OS."""
     os.environ.setdefault("GAS_RELAY_DATA_DIR", str(app_paths.DATA_DIR))
     _ensure_src_on_path()
     cert_path = app_paths.CA_CERT_FILE
     if not cert_path.exists():
-        # Check system copy on Linux if cert hasn't been generated in DATA_DIR yet
         if sys.platform.startswith("linux"):
             return pathlib.Path("/usr/local/share/ca-certificates/MasterHttpRelayVPN.crt").exists()
         return False
@@ -131,7 +175,7 @@ def _set_system_proxy(enable: bool, host: str = "127.0.0.1", http_port: int = 80
     """Enable or disable the OS system proxy cleanly (Linux GNOME / Windows / macOS)."""
     if sys.platform.startswith("linux"):
         if not shutil.which("gsettings"):
-            return False, "ابزار gsettings روی این محیط لینوکس پیدا نشد؛ پروکسی را دستی یا با افزونه مرورگر ست کنید."
+            return False, "ابزار gsettings روی این محیط پیدا نشد؛ پروکسی را دستی یا با افزونه مرورگر تنظیم کنید."
         try:
             if enable:
                 cmds = [
@@ -142,17 +186,24 @@ def _set_system_proxy(enable: bool, host: str = "127.0.0.1", http_port: int = 80
                     ["gsettings", "set", "org.gnome.system.proxy.https", "port", str(http_port)],
                     ["gsettings", "set", "org.gnome.system.proxy.socks", "host", host],
                     ["gsettings", "set", "org.gnome.system.proxy.socks", "port", str(socks_port)],
-                    ["gsettings", "set", "org.gnome.system.proxy", "ignore-hosts", "['localhost', '127.0.0.0/8', '::1', '192.168.0.0/16', '10.0.0.0/8']"],
+                    [
+                        "gsettings",
+                        "set",
+                        "org.gnome.system.proxy",
+                        "ignore-hosts",
+                        "['localhost', '127.0.0.0/8', '::1', '192.168.0.0/16', '10.0.0.0/8']",
+                    ],
                 ]
                 for c in cmds:
                     subprocess.run(c, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True, f"پروکسی سیستم روی {host}:{http_port} (و SOCKS5:{socks_port}) فعال شد."
-            else:
-                subprocess.run(
-                    ["gsettings", "set", "org.gnome.system.proxy", "mode", "none"],
-                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                return True, "پروکسی سیستم غیرفعال شد."
+                return True, f"پروکسی سیستم روی {host}:{http_port} فعال شد."
+            subprocess.run(
+                ["gsettings", "set", "org.gnome.system.proxy", "mode", "none"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, "پروکسی سیستم خاموش شد."
         except Exception as exc:
             return False, f"خطا در تنظیم پروکسی GNOME: {exc}"
 
@@ -171,7 +222,7 @@ def _set_system_proxy(enable: bool, host: str = "127.0.0.1", http_port: int = 80
                     winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
             ctypes.windll.wininet.InternetSetOptionW(0, 39, 0, 0)
             ctypes.windll.wininet.InternetSetOptionW(0, 37, 0, 0)
-            return True, (f"پروکسی ویندوز روی {host}:{http_port} فعال شد." if enable else "پروکسی ویندوز غیرفعال شد.")
+            return True, (f"پروکسی ویندوز روی {host}:{http_port} فعال شد." if enable else "پروکسی ویندوز خاموش شد.")
         except Exception as exc:
             return False, f"خطا در تنظیم پروکسی ویندوز: {exc}"
 
@@ -188,11 +239,57 @@ def _set_system_proxy(enable: bool, host: str = "127.0.0.1", http_port: int = 80
                     subprocess.run(["networksetup", "-setwebproxystate", svc, "off"], check=False)
                     subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "off"], check=False)
                     subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], check=False)
-            return True, (f"پروکسی macOS روی {host}:{http_port} فعال شد." if enable else "پروکسی macOS غیرفعال شد.")
+            return True, (f"پروکسی macOS روی {host}:{http_port} فعال شد." if enable else "پروکسی macOS خاموش شد.")
         except Exception as exc:
             return False, f"خطا در تنظیم پروکسی macOS: {exc}"
 
     return False, "سیستم‌عامل فعلی برای تنظیم خودکار پروکسی پشتیبانی نشد."
+
+
+def _is_local_proxy_set_in_os() -> tuple[bool, int | None]:
+    """Check if the OS proxy is currently pointing at 127.0.0.1 / localhost."""
+    if sys.platform.startswith("linux") and shutil.which("gsettings"):
+        try:
+            mode = subprocess.check_output(["gsettings", "get", "org.gnome.system.proxy", "mode"], text=True).strip().strip("'")
+            if mode == "manual":
+                host = subprocess.check_output(["gsettings", "get", "org.gnome.system.proxy.http", "host"], text=True).strip().strip("'")
+                port_str = subprocess.check_output(["gsettings", "get", "org.gnome.system.proxy.http", "port"], text=True).strip()
+                if host in ("127.0.0.1", "localhost"):
+                    return True, int(port_str) if port_str.isdigit() else None
+        except Exception:
+            pass
+    elif os.name == "nt":
+        try:
+            import winreg
+
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
+                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                if enabled == 1:
+                    server, _ = winreg.QueryValueEx(key, "ProxyServer")
+                    if str(server).startswith(("127.0.0.1:", "localhost:")):
+                        port_part = str(server).split(":", 1)[1].split(";")[0]
+                        return True, int(port_part) if port_part.isdigit() else None
+        except Exception:
+            pass
+    return False, None
+
+
+def cleanup_stale_system_proxy() -> str | None:
+    """If a previous crash left the OS proxy pointing at a dead local port, clean it up."""
+    is_set, port = _is_local_proxy_set_in_os()
+    if not is_set:
+        return None
+    if port:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                return None  # Something is genuinely listening; do not interfere.
+        except OSError:
+            pass
+    ok, _msg = _set_system_proxy(False)
+    if ok:
+        return "پروکسی باقی‌مانده از اجرای قبلی شناسایی و خودکار پاک‌سازی شد تا اینترنت عادی شما وصل بماند."
+    return None
 
 
 def parse_script_ids(raw: str) -> list[str]:
@@ -211,13 +308,24 @@ def parse_script_ids(raw: str) -> list[str]:
     return result
 
 
+def get_valid_script_ids(cfg: dict[str, Any]) -> list[str]:
+    raw = cfg.get("script_ids") or ([cfg.get("script_id", "")] if cfg.get("script_id") else [])
+    return [str(s).strip() for s in raw if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]
+
+
 class RelayManager:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.proc: subprocess.Popen[str] | None = None
-        self.logs: collections.deque[str] = collections.deque(maxlen=300)
+        self.logs: collections.deque[str] = collections.deque(maxlen=350)
         self.started_at: str | None = None
+        self.started_ts: float | None = None
         self.system_proxy_on: bool = False
+        self.active_http_port: int | None = None
+        self.active_socks_port: int | None = None
+        self.last_error_fa: str | None = None
+        self._stopping_intentionally: bool = False
+        self._crash_restarts: int = 0
         self.local_state = self._load_state()
 
     def _load_state(self) -> dict[str, Any]:
@@ -284,27 +392,98 @@ class RelayManager:
             self.append_log(line)
         rc = proc.wait()
         self.append_log(f"[App] Proxy exited with code {rc}")
+
+        need_recover = False
+        was_sys_proxy = False
         with self.lock:
-            if self.proc is proc:
+            is_current = self.proc is proc
+            intentional = self._stopping_intentionally
+            if is_current:
+                was_sys_proxy = self.system_proxy_on
                 self.proc = None
                 self.started_at = None
+                self.started_ts = None
             self._save_state()
+            if is_current and not intentional:
+                if self._crash_restarts < 1:
+                    self._crash_restarts += 1
+                    need_recover = True
+                else:
+                    self.system_proxy_on = False
+                    self.last_error_fa = "سرویس پراکسی به‌طور ناگهانی متوقف شد؛ برای جلوگیری از قطع اینترنت عادی، پروکسی سیستم خودکار خاموش شد."
+
+        if need_recover:
+            self.append_log("[App] Unexpected exit detected — attempting automatic restart...")
+            threading.Thread(target=self._auto_recover, args=(was_sys_proxy,), daemon=True).start()
+        elif is_current and not intentional and was_sys_proxy:
+            _set_system_proxy(False)
+            self.append_log("[App] OS system proxy automatically disabled after unexpected crash.")
+
+    def _auto_recover(self, restore_sys_proxy: bool) -> None:
+        time.sleep(1.0)
+        ok, msg = self.start(connect_system_proxy=restore_sys_proxy, _from_recovery=True)
+        if not ok:
+            with self.lock:
+                self.last_error_fa = f"تلاش برای بازیابی خودکار ناموفق بود: {msg}"
+            if restore_sys_proxy:
+                _set_system_proxy(False)
+                with self.lock:
+                    self.system_proxy_on = False
 
     def is_running(self) -> bool:
         with self.lock:
             return self.proc is not None and self.proc.poll() is None
 
-    def start(self, connect_system_proxy: bool = False) -> tuple[bool, str]:
+    def verify_tunnel(self, timeout: int = 12) -> tuple[bool, str]:
+        """Send a tiny test HTTP request through the local proxy to verify real connectivity."""
+        port = self.active_http_port or int(sg.load_or_init_config().get("http_port", 8085))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{port}"}))
+        last_err = ""
+        for test_url in ("http://connectivitycheck.gstatic.com/generate_204", "http://example.com/"):
+            try:
+                req = urllib.request.Request(test_url, headers={"User-Agent": "GAS-Relay-HealthCheck"})
+                with opener.open(req, timeout=timeout) as resp:
+                    if 200 <= resp.status < 400:
+                        return True, "اتصال واقعی تونل با موفقیت تایید شد."
+            except Exception as exc:
+                last_err = str(exc)
+        _code, friendly = classify_error_fa(last_err)
+        return False, friendly
+
+    def start(self, connect_system_proxy: bool = False, *, _from_recovery: bool = False) -> tuple[bool, str]:
         cfg = sg.load_or_init_config()
-        script_id = str(cfg.get("script_id", "")).strip()
-        script_ids = [s for s in (cfg.get("script_ids") or []) if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]
-        if (not script_id or "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" in script_id) and not script_ids:
-            return False, "ابتدا Deployment ID را در بخش تنظیمات ساده وارد و ذخیره کنید."
+        if not get_valid_script_ids(cfg):
+            msg = "هنوز هیچ اکانت گوگلی تنظیم نشده است. ابتدا در تب «تنظیمات ساده» راه‌اندازی را انجام دهید."
+            with self.lock:
+                self.last_error_fa = msg
+            return False, msg
+
+        # On Windows, auto-install per-user CA silently if missing (no UAC admin required!)
+        if os.name == "nt" and not is_ca_installed() and not _from_recovery:
+            self.append_log("[App] Auto-installing Windows user CA certificate...")
+            self.install_ca_interactive()
 
         already_running = self.is_running()
+        preferred_http = int(cfg.get("http_port", 8085))
+        preferred_socks = int(cfg.get("socks5_port", 1080))
+        port_notice = ""
+
         if not already_running:
+            http_port = find_free_port(preferred_http)
+            socks_port = find_free_port(preferred_socks, exclude={http_port})
+            if http_port != preferred_http or socks_port != preferred_socks:
+                port_notice = f" (پورت پیش‌فرض اشغال بود؛ خودکار روی {http_port}/{socks_port} اجرا شد)"
+                self.append_log(f"[App] Port fallback active: HTTP={http_port}, SOCKS5={socks_port}")
+
             with self.lock:
-                cmd = _build_proxy_cmd(["--no-cert-check"], include_config=True)
+                self._stopping_intentionally = False
+                self.last_error_fa = None
+                self.active_http_port = http_port
+                self.active_socks_port = socks_port
+                cmd = _build_proxy_cmd(
+                    ["--no-cert-check", "-p", str(http_port), "--socks5-port", str(socks_port)],
+                    include_config=True,
+                )
                 try:
                     proc = subprocess.Popen(
                         cmd,
@@ -318,43 +497,75 @@ class RelayManager:
                         creationflags=_creation_flags(),
                     )
                 except Exception as exc:
-                    return False, f"خطا در اجرای پراکسی: {exc}"
+                    self.last_error_fa = f"خطا در اجرای سرویس پراکسی: {exc}"
+                    return False, self.last_error_fa
 
                 self.proc = proc
                 self.started_at = datetime.datetime.now(IR_TZ).strftime("%H:%M:%S")
+                self.started_ts = time.time()
                 self.logs.append(f"[{self.started_at}] [App] Starting: {' '.join(cmd)}")
                 t = threading.Thread(target=self._reader_thread, args=(proc,), daemon=True)
                 t.start()
+        else:
+            http_port = self.active_http_port or preferred_http
+            socks_port = self.active_socks_port or preferred_socks
+
+        # Wait until local HTTP listener opens
+        ready = False
+        deadline = time.time() + 28.0
+        while time.time() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", http_port), timeout=0.5):
+                    ready = True
+                    break
+            except OSError:
+                if not self.is_running():
+                    break
+                time.sleep(0.3)
+
+        if not ready:
+            err = "سرویس نتوانست راه‌اندازی شود؛ اینترنت پایه یا تب لاگ‌ها را بررسی کنید."
+            with self.lock:
+                self.last_error_fa = err
+            return False, err
 
         if connect_system_proxy:
-            http_port = int(cfg.get("http_port", 8085))
-            socks_port = int(cfg.get("socks5_port", 1080))
-            ready = False
-            deadline = datetime.datetime.now().timestamp() + 28.0
-            while datetime.datetime.now().timestamp() < deadline:
-                try:
-                    with socket.create_connection(("127.0.0.1", http_port), timeout=0.5):
-                        ready = True
-                        break
-                except OSError:
-                    if not self.is_running():
-                        break
-                    threading.Event().wait(0.3)
-            if not ready:
-                return False, "پراکسی نتوانست روی پورت محلی بالا بیاید؛ بخش لاگ‌ها را بررسی کنید."
+            # Verify tunnel before routing the entire OS through it
+            v_ok, v_msg = self.verify_tunnel(timeout=12)
+            if not v_ok and not _from_recovery:
+                self.append_log(f"[App] Tunnel check failed ({v_msg}) — attempting auto IP scan...")
+                s_ok, _s_msg = self.run_ip_scan(apply_best=True)
+                if s_ok:
+                    self.stop()
+                    return self.start(connect_system_proxy=True, _from_recovery=True)
+                self.stop()
+                with self.lock:
+                    self.last_error_fa = v_msg
+                return False, f"اتصال به اینترنت آزاد تایید نشد (پروکسی سیستم فعال نشد تا اینترنت عادی‌تان قطع نشود). {v_msg}"
+
             p_ok, p_msg = _set_system_proxy(True, host="127.0.0.1", http_port=http_port, socks_port=socks_port)
             with self.lock:
                 self.system_proxy_on = p_ok
+                if not _from_recovery:
+                    self._crash_restarts = 0
+                self.last_error_fa = None if p_ok else p_msg
             self.append_log(f"[App] {p_msg}")
-            if already_running:
-                return p_ok, p_msg
-            return True, f"اتصال برقرار شد! {p_msg}"
+            if not p_ok:
+                return False, p_msg
+            return True, f"اتصال برقرار و تایید شد!{port_notice}"
 
         if already_running:
-            return False, "پراکسی هم‌اکنون در حال اجرا است."
-        return True, "سرویس محلی پراکسی شروع شد (تنظیمات پروکسی سیستم دست‌نخورده ماند)."
+            return False, "سرویس محلی هم‌اکنون در حال اجرا است."
+        with self.lock:
+            self._crash_restarts = 0
+            self.last_error_fa = None
+        return True, f"سرویس محلی شروع شد{port_notice}."
 
     def stop(self) -> tuple[bool, str]:
+        with self.lock:
+            self._stopping_intentionally = True
+            self._crash_restarts = 0
+
         proxy_msg = ""
         if self.system_proxy_on:
             _p_ok, p_msg = _set_system_proxy(False)
@@ -368,16 +579,19 @@ class RelayManager:
             if proc is None or proc.poll() is not None:
                 self.proc = None
                 self.started_at = None
+                self.started_ts = None
+                self.active_http_port = None
+                self.active_socks_port = None
                 if proxy_msg:
-                    return True, f"پروکسی سیستم خاموش شد.{proxy_msg}"
-                return False, "پراکسی در حال اجرا نیست."
+                    return True, f"خاموش شد.{proxy_msg}"
+                return False, "سرویس در حال اجرا نیست."
             try:
                 if os.name == "nt":
                     proc.terminate()
                 else:
                     proc.send_signal(signal.SIGTERM)
             except Exception as exc:
-                return False, f"خطا در متوقف کردن پراکسی: {exc}"
+                return False, f"خطا در متوقف کردن سرویس: {exc}"
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -385,9 +599,21 @@ class RelayManager:
         with self.lock:
             self.proc = None
             self.started_at = None
+            self.started_ts = None
+            self.active_http_port = None
+            self.active_socks_port = None
             self._save_state()
         self.append_log("[App] Proxy stopped by user.")
-        return True, f"اتصال قطع و پراکسی متوقف شد.{proxy_msg}"
+        return True, f"اتصال قطع شد.{proxy_msg}"
+
+    def apply_live_changes(self) -> tuple[bool, str]:
+        """Hot-restart proxy if running so new profile/settings take effect immediately."""
+        if not self.is_running():
+            return True, "تنظیمات ذخیره شد."
+        was_sys = self.system_proxy_on
+        self.stop()
+        ok, msg = self.start(connect_system_proxy=was_sys)
+        return ok, (f"تنظیمات اعمال شد. {msg}" if ok else f"ذخیره شد، اما راه‌اندازی مجدد ناموفق بود: {msg}")
 
     def run_cli_action(self, flag: str, label: str) -> tuple[bool, str]:
         cmd = _build_proxy_cmd([flag], include_config=False)
@@ -414,9 +640,8 @@ class RelayManager:
             return False, f"خطا در {label}: {exc}"
 
     def install_ca_interactive(self) -> tuple[bool, str]:
-        """Install the local MITM CA certificate cleanly on Windows, macOS, or Linux."""
         if is_ca_installed():
-            return True, "گواهی امنیتی (CA) از قبل نصب و فعال است."
+            return True, "گواهی امنیتی (HTTPS) از قبل نصب و فعال است."
 
         cmd = _build_proxy_cmd(["--install-cert"], include_config=False)
         if sys.platform.startswith("linux") and shutil.which("pkexec"):
@@ -439,13 +664,12 @@ class RelayManager:
                 self.append_log(line)
             if res.returncode == 0 or is_ca_installed():
                 return True, "گواهی امنیتی با موفقیت نصب شد! یک‌بار مرورگر را ببندید و دوباره باز کنید."
-            return False, "نصب خودکار گواهی انجام نشد. در لینوکس می‌توانید از ترمینال دستور sudo را اجرا کنید یا فایل ca/ca.crt را در مرورگر ایمپورت کنید."
+            return False, "نصب خودکار انجام نشد. می‌توانید فایل ca/ca.crt را دستی در مرورگر ایمپورت کنید."
         except Exception as exc:
             self.append_log(f"[App] CA install error: {exc}")
             return False, f"خطا در نصب گواهی: {exc}"
 
     def run_ip_scan(self, apply_best: bool = True) -> tuple[bool, str]:
-        """Scan Google front IPs and optionally save the fastest reachable IP."""
         cmd = _build_proxy_cmd(["--scan"], include_config=True)
         self.append_log("[App] Scanning Google IPs...")
         try:
@@ -462,7 +686,6 @@ class RelayManager:
             out = (res.stdout or "") + (res.stderr or "")
             for line in out.splitlines()[-30:]:
                 self.append_log(line)
-            # Extract best IP if printed by scanner (e.g. "google_ip": "142.250..." or "Best: 142.250...")
             best_ip = None
             m = re.search(r'(?:best|recommended|fastest|google_ip)[^0-9]*((?:\d{1,3}\.){3}\d{1,3})', out, re.IGNORECASE)
             if m:
@@ -497,10 +720,9 @@ class RelayManager:
 
     def sync_remote_quota(self) -> tuple[bool, str]:
         cfg = sg.load_or_init_config()
-        sids = cfg.get("script_ids") or ([cfg.get("script_id", "")] if cfg.get("script_id") else [])
-        sids = [str(s).strip() for s in sids if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]
+        sids = get_valid_script_ids(cfg)
         if not sids:
-            return False, "Deployment ID تنظیم نشده است."
+            return False, "هنوز Deployment ID تنظیم نشده است."
 
         total_used = 0
         total_limit = 0
@@ -530,8 +752,9 @@ class RelayManager:
                 ok_count += 1
                 details.append({"account": idx, "id_short": sid[:10] + "…", "used": u, "limit": lim, "ok": True})
             except Exception as exc:
-                errors.append(f"اکانت {idx}: {exc}")
-                details.append({"account": idx, "id_short": sid[:10] + "…", "error": str(exc), "ok": False})
+                code, hint = classify_error_fa(str(exc))
+                errors.append(f"اکانت {idx}: {hint}")
+                details.append({"account": idx, "id_short": sid[:10] + "…", "error": hint, "code": code, "ok": False})
 
         with self.lock:
             self._ensure_day()
@@ -547,31 +770,89 @@ class RelayManager:
             self._save_state()
 
         if ok_count == len(sids):
-            return True, f"همه {ok_count} اکانت متصل و همگام شدند: {total_used:,} از {total_limit:,} مصرف شده."
+            return True, f"همه {ok_count} اکانت سالم و متصل هستند ({total_used:,} از {total_limit:,})."
         if ok_count > 0:
-            return True, f"{ok_count} از {len(sids)} اکانت متصل ({total_used:,}/{total_limit:,}). خطا: {'; '.join(errors)}"
-        return False, f"خطا در همگام‌سازی: {'; '.join(errors)}"
+            return True, f"{ok_count} از {len(sids)} اکانت متصل ({total_used:,}/{total_limit:,}). {errors[0]}"
+        return False, errors[0]
+
+    def run_doctor(self) -> tuple[bool, str]:
+        """Run automatic diagnostics & auto-fixes, returning a clear Persian summary."""
+        cfg = sg.load_or_init_config()
+        report: list[str] = []
+        all_ok = True
+
+        # 1. Stale OS proxy check
+        if not self.is_running():
+            stale = cleanup_stale_system_proxy()
+            report.append(f"• پاک‌سازی پروکسی باقی‌مانده: {'انجام شد ✅' if stale else 'تمیز است ✅'}")
+        else:
+            report.append("• سرویس پراکسی: هم‌اکنون در حال اجرا ✅")
+
+        # 2. Deployment IDs configured
+        sids = get_valid_script_ids(cfg)
+        if not sids:
+            all_ok = False
+            report.append("• اکانت گوگل: تنظیم نشده ❌ (به «تنظیمات ساده» بروید)")
+        else:
+            report.append(f"• اکانت گوگل: {len(sids)} اکانت ثبت شده ✅")
+
+        # 3. Ports check
+        pref_http = int(cfg.get("http_port", 8085))
+        free_http = find_free_port(pref_http)
+        if self.is_running():
+            report.append(f"• پورت محلی: فعال روی {self.active_http_port or pref_http} ✅")
+        elif free_http == pref_http:
+            report.append(f"• پورت محلی ({pref_http}): آزاد و آماده ✅")
+        else:
+            report.append(f"• پورت {pref_http} اشغال است؛ برنامه خودکار از {free_http} استفاده می‌کند ✅")
+
+        # 4. CA Certificate
+        if is_ca_installed():
+            report.append("• گواهی امنیتی (HTTPS): نصب و معتبر ✅")
+        elif os.name == "nt":
+            ca_ok, ca_msg = self.install_ca_interactive()
+            all_ok = all_ok and ca_ok
+            report.append(f"• گواهی امنیتی (HTTPS): {ca_msg}")
+        else:
+            all_ok = False
+            report.append("• گواهی امنیتی (HTTPS): هنوز نصب نشده ⚠ (دکمه نصب گواهی را بزنید)")
+
+        # 5. Live account check
+        if sids:
+            sync_ok, sync_msg = self.sync_remote_quota()
+            if not sync_ok:
+                all_ok = False
+            report.append(f"• بررسی اکانت‌ها: {sync_msg}")
+
+        header = "همه چیز سالم و آماده اتصال است! 🎉" if all_ok else "چند مورد نیاز به بررسی دارد:"
+        return all_ok, header + "\n\n" + "\n".join(report)
 
     def status_payload(self) -> dict[str, Any]:
         cfg = sg.load_or_init_config()
         profiles = sg.load_profiles()
         reset = _reset_info()
+        valid_ids = get_valid_script_ids(cfg)
         with self.lock:
             self._ensure_day()
             used_remote = self.local_state.get("used_remote")
             limit_remote = self.local_state.get("limit_remote")
             used_local = int(self.local_state.get("used_local", 0))
             used = int(used_remote) if used_remote is not None else used_local
-            sids = cfg.get("script_ids") or ([cfg.get("script_id")] if cfg.get("script_id") else [])
-            n_accounts = max(1, len([s for s in sids if s and "YOUR_APPS_SCRIPT_DEPLOYMENT_ID" not in str(s)]))
+            n_accounts = max(1, len(valid_ids))
             cap = int(limit_remote) if limit_remote is not None else int(cfg.get("daily_cap", 16000)) * n_accounts
             remaining = max(0, cap - used)
             pct = min(100.0, round((used / cap) * 100.0, 1)) if cap > 0 else 0.0
             running = self.proc is not None and self.proc.poll() is None
+            conn_secs = int(max(0, time.time() - self.started_ts)) if (running and self.started_ts) else 0
             return {
                 "running": running,
                 "system_proxy_on": self.system_proxy_on,
                 "started_at": self.started_at,
+                "connected_seconds": conn_secs,
+                "active_http_port": self.active_http_port or int(cfg.get("http_port", 8085)),
+                "active_socks_port": self.active_socks_port or int(cfg.get("socks5_port", 1080)),
+                "has_valid_script_id": bool(valid_ids),
+                "last_error_fa": self.last_error_fa,
                 "ca_trusted": is_ca_installed(),
                 "config": cfg,
                 "profiles": profiles,
