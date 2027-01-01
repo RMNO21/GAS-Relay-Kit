@@ -79,7 +79,7 @@ def _build_proxy_cmd(extra_args: list[str] | None = None, *, include_config: boo
     if app_paths.is_frozen():
         cmd = [sys.executable, "--run-proxy"]
     else:
-        cmd = [_find_python(), str(app_paths.BUNDLE_DIR / "main.py")]
+        cmd = [_find_python(), str(app_paths.BUNDLE_DIR / "gas_engine.py")]
     if include_config:
         cmd.extend(["-c", str(app_paths.CONFIG_PATH)])
     cmd.extend(args)
@@ -97,12 +97,6 @@ def _creation_flags() -> int:
     if os.name == "nt":
         return getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return 0
-
-
-def _ensure_src_on_path() -> None:
-    src_dir = str(app_paths.BUNDLE_DIR / "src")
-    if src_dir not in sys.path:
-        sys.path.insert(0, src_dir)
 
 
 def find_free_port(preferred: int, span: int = 25, exclude: set[int] | None = None) -> int:
@@ -153,21 +147,26 @@ def classify_error_fa(err: str) -> tuple[str, str]:
 def is_ca_installed() -> bool:
     """Return True if the local MITM CA cert is already trusted by the OS."""
     os.environ.setdefault("GAS_RELAY_DATA_DIR", str(app_paths.DATA_DIR))
-    _ensure_src_on_path()
     cert_path = app_paths.CA_CERT_FILE
     if not cert_path.exists():
         if sys.platform.startswith("linux"):
-            return pathlib.Path("/usr/local/share/ca-certificates/MasterHttpRelayVPN.crt").exists()
+            return (
+                pathlib.Path("/usr/local/share/ca-certificates/GAS-Relay.crt").exists()
+                or pathlib.Path("/usr/local/share/ca-certificates/MasterHttpRelayVPN.crt").exists()
+            )
         return False
     try:
-        from core.cert_installer import is_ca_trusted
+        import gas_engine
 
-        if is_ca_trusted(str(cert_path)):
+        if gas_engine.is_ca_trusted(cert_path):
             return True
     except Exception:
         pass
     if sys.platform.startswith("linux"):
-        return pathlib.Path("/usr/local/share/ca-certificates/MasterHttpRelayVPN.crt").exists()
+        return (
+            pathlib.Path("/usr/local/share/ca-certificates/GAS-Relay.crt").exists()
+            or pathlib.Path("/usr/local/share/ca-certificates/MasterHttpRelayVPN.crt").exists()
+        )
     return False
 
 

@@ -1,22 +1,23 @@
 # GAS-Relay-Kit
 
-Offline-ready, dashboard-managed toolkit built on top of [MasterHttpRelayVPN](https://github.com/masterking32/MasterHttpRelayVPN) (MIT License) for routing traffic through your own Google Apps Script relay.
+100% standalone, offline-ready desktop toolkit and proxy engine (`gas_engine.py`) for routing traffic through your own Google Apps Script Web App relay using TLS domain fronting.
 
-- **Persian Full Step-by-Step Guide:** [GUIDE_FA.md](GUIDE_FA.md)
+- **Persian Full Step-by-Step Guide (incl. Android):** [GUIDE_FA.md](GUIDE_FA.md)
 - **Safety Notes (Persian):** [SAFETY_GUIDE_FA.md](SAFETY_GUIDE_FA.md)
 
-## What's Added
+## Features
+- **Clean Standalone Engine (`gas_engine.py`):** Zero upstream bloat — pure Python 3.10+ asyncio HTTP/HTTPS MITM/SOCKS5 proxy using only `cryptography` and `certifi`, with TLS domain fronting, Google `script.googleusercontent.com` redirect fronting, multi-account sticky load balancing & automatic failover, offline adblock cache, direct `.ir` routing, Google IP scanner (`--scan`), and cross-platform CA trust management (`--install-cert`).
 - **Real Native Desktop App (`desktop_app.py` — PySide6 / Qt6, Persian RTL, Dark Mode, System Tray):**
-  - Clean **Home** tab with a single giant **ON / OFF** button (starts the relay, waits until port `8085` is ready, and automatically routes the OS system proxy — restores cleanly on Stop/Quit!).
+  - Clean **Home** tab with a single giant **ON / OFF** button (verifies tunnel health before routing OS proxy, auto-falls back if ports are busy, auto-cleans stale proxy on startup/crash).
   - **Simple Settings** tab with a guided 3-step Google Apps Script wizard, multi-account Deployment ID / `/exec` URL box, YouTube / Adblock / `.ir` direct toggles, and one-click CA cert + Google IP scanner helpers.
-  - **Advanced Settings** tab tucked away for power users (with live logs viewer and `Code.generated.gs` export).
+  - **Advanced Settings** tab tucked away for power users (masked `auth_key`, live logs viewer, `Code.generated.gs` export).
 - **Standard Windows Next-Next-Finish Installer (`GAS-Relay-Kit-Setup-x64.exe`):**
   - Built automatically via PyInstaller + Inno Setup (`installer/windows/GAS-Relay-Kit.iss`) on GitHub Actions (`windows-latest`), complete with Desktop & Start Menu shortcuts, optional launch on finish, and clean Windows proxy cleanup on uninstall.
 - **Fallback Offline Local Web Dashboard** (`dashboard.py` — pure Python stdlib for headless/Termux users).
 - **3 Ready-Made Profiles (`profiles.json`):**
-  - `low_risk` (**ریسک کم**): 8,000/day soft cap, YouTube off, ads/telemetry blocked, 1 H2 connection.
-  - `recommended` (**پیشنهادی**): 16,000/day soft cap (under Google's 20k limit), **YouTube enabled**, 2 H2 connections, ads blocked, `.ir` direct.
-  - `max_power` (**حداکثر قدرت**): 20,000/day cap, **YouTube enabled**, 4 H2 connections, fastest batch windows.
+  - `low_risk` (**مصرف کم**): 8,000/day soft cap, YouTube off, ads/telemetry blocked.
+  - `recommended` (**پیشنهادی**): 16,000/day soft cap (under Google's 20k limit), **YouTube enabled**, ads blocked, `.ir` direct.
+  - `max_power` (**حداکثر قدرت**): 20,000/day cap, **YouTube enabled**, fastest tuning.
 - **Personalized Apps Script Generator (`script_generator.py`):**
   - Generates `apps_script/Code.generated.gs` tailored to your random `AUTH_KEY`, `daily_cap`, `max_batch_size`, and active profile.
 
@@ -40,20 +41,23 @@ This installs `PySide6-Essentials`, creates a real **GAS-Relay** shortcut on you
 
 *(For headless/CLI servers without a GUI, `./start_dashboard.sh` and `./start_offline.sh` remain available.)*
 
+### Android (Verified Ready-Made Options)
+1. **Native Android APK (Recommended):** [therealaleph/MasterHttpRelayVPN-RUST](https://github.com/therealaleph/MasterHttpRelayVPN-RUST/releases/latest) provides a prebuilt Jetpack Compose Android app using `VpnService` + `tun2proxy` (`mhrv-rs-android-arm64-v8a-v1.9.38.apk`, 19 MB, or `universal`, 45 MB). It works directly with the same Google Apps Script **Deployment ID** and **AUTH_KEY**.
+2. **LAN Sharing from Desktop:** Enable **LAN sharing** in GAS-Relay's *Advanced Settings* on your PC/laptop and point your phone's Wi-Fi manual HTTP proxy to `<PC_IP>:8085`.
+3. **Termux (CLI):** Install Python 3.10+ and `cryptography`, then run `python gas_engine.py -c config.json`.
+
 ## Troubleshooting
 - **`NET::ERR_CERT_AUTHORITY_INVALID` in browser:** The proxy is working, but your browser doesn't trust `ca/ca.crt` yet.
   - **Chrome/Chromium (no `sudo`):** Open `chrome://certificate-manager/localcerts/usercerts` (or *Settings → Privacy and security → Security → Manage certificates → Authorities*), click **Import**, select `ca/ca.crt`, and check *Trust this certificate for identifying websites*.
-  - **System-wide (Linux):** Run `sudo .venv/bin/python main.py --install-cert`, then restart your browser.
+  - **System-wide (Linux):** Click **نصب گواهی** in the app or run `sudo .venv/bin/python gas_engine.py --install-cert`, then restart your browser.
 - **`HTTP 403 Forbidden` / `Access Denied — Drive` even with `Anyone`:** Common Google multi-account (`/u/1/`, `/u/2/`) bug. Run `doGet` once in the editor to finalize authorization, create a **New deployment**, and verify the `/exec` URL opens `Service Active` in an **Incognito** window (or deploy from an Incognito window signed into only that account).
-- **`CONN_REFUSED` on `127.0.0.1:1080` / `8085`:** Make sure the proxy is started in the dashboard and wait ~10–20s for warmup. If using Hiddify/v2rayN, add it as a **SOCKS5/HTTP proxy outbound** (not a subscription URL).
-- **Dashboard `Start Proxy` vs `Start & Connect Proxy`:** *Start Proxy* only opens `127.0.0.1:8085`/`1080` (great for FoxyProxy/SwitchyOmega). *Start & Connect Proxy* also sets the OS system proxy automatically and restores it on *Stop*.
+- **`CONN_REFUSED` on `127.0.0.1:1080` / `8085`:** Make sure the proxy is running in GAS-Relay. If using Hiddify/v2rayN, add it as a **SOCKS5/HTTP proxy outbound** (not a subscription URL).
 
-Full Persian troubleshooting guide: [GUIDE_FA.md](GUIDE_FA.md#رفع-مشکلات-رایج-troubleshooting)
+Full Persian troubleshooting & Android guide: [GUIDE_FA.md](GUIDE_FA.md)
 
 ## Security Notice
 - **Never commit** `config.json`, `apps_script/Code.generated.gs`, `apps_script/Code.safe.gs`, or `ca/`. They are already excluded in `.gitignore`.
 - Always deploy Google Apps Script on a **secondary Google account**, never your primary account.
-- Credit: Core relay engine by [@masterking32](https://github.com/masterking32/MasterHttpRelayVPN) (MIT License).
 
 ---
 

@@ -17,12 +17,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "--run-proxy":
 
     os.environ.setdefault("GAS_RELAY_DATA_DIR", str(_ap.DATA_DIR))
     sys.argv = [sys.argv[0]] + sys.argv[2:]
-    _src = str(_ap.BUNDLE_DIR / "src")
-    if _src not in sys.path:
-        sys.path.insert(0, _src)
-    import main as _proxy_main
+    import gas_engine as _proxy_engine
 
-    _proxy_main.main()
+    _proxy_engine.main()
     sys.exit(0)
 
 import app_paths

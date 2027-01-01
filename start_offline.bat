@@ -10,8 +10,8 @@ if not exist "config.json" (
     pause
     exit /b 1
 )
-echo [*] Starting MasterHttpRelayVPN (OFFLINE-READY mode) ...
+echo [*] Starting GAS-Relay engine (OFFLINE-READY mode)...
 echo [*] HTTP Proxy  : http://127.0.0.1:8085
 echo [*] SOCKS5 Proxy: socks5://127.0.0.1:1080
-.venv\Scripts\python.exe main.py %*
+.venv\Scripts\python.exe gas_engine.py %*
 pause
