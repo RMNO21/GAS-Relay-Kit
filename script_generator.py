@@ -5,15 +5,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import pathlib
 import secrets
 from typing import Any
 
-ROOT = pathlib.Path(__file__).resolve().parent
-CONFIG_PATH = ROOT / "config.json"
-PROFILES_PATH = ROOT / "profiles.json"
-TEMPLATE_PATH = ROOT / "apps_script" / "Code.template.gs"
-GENERATED_PATH = ROOT / "apps_script" / "Code.generated.gs"
+import app_paths
+
+ROOT = app_paths.DATA_DIR
+CONFIG_PATH = app_paths.CONFIG_PATH
+PROFILES_PATH = app_paths.PROFILES_PATH
+TEMPLATE_PATH = app_paths.TEMPLATE_SCRIPT_PATH
+GENERATED_PATH = app_paths.GENERATED_SCRIPT_PATH
 
 DEFAULT_ADBLOCK_LISTS = [
     "https://raw.githubusercontent.com/MasterKia/PersianBlocker/main/PersianBlockerAds-Hosts.txt",
@@ -111,6 +112,7 @@ def load_or_init_config() -> dict[str, Any]:
 
 
 def save_config(cfg: dict[str, Any]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
@@ -154,6 +156,7 @@ def generate_apps_script(cfg: dict[str, Any]) -> str:
         .replace("__ENFORCE_SOFT_CAP__", enforce_cap)
         .replace("__PROFILE_NAME__", profile_name)
     )
+    GENERATED_PATH.parent.mkdir(parents=True, exist_ok=True)
     GENERATED_PATH.write_text(rendered, encoding="utf-8")
     return rendered
 

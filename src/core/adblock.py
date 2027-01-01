@@ -35,10 +35,11 @@ log = logging.getLogger("Adblock")
 _DEFAULT_MAX_AGE = 86_400          # 24 hours
 _DOWNLOAD_TIMEOUT = 30             # seconds per HTTP request
 
-# Cache sits next to the project root (same dir as main.py / config.json).
-# Anchored to this file's location so the cache is always found regardless
-# of the working directory the user launches the proxy from.
-_CACHE_DIR = pathlib.Path(__file__).parent.parent.parent / "adblock_cache"
+# Cache sits next to the project root (same dir as main.py / config.json),
+# or under GAS_RELAY_DATA_DIR when running as a packaged desktop app.
+import os as _os
+_DATA_ROOT = _os.environ.get("GAS_RELAY_DATA_DIR", "").strip()
+_CACHE_DIR = (pathlib.Path(_DATA_ROOT) if _DATA_ROOT else pathlib.Path(__file__).parent.parent.parent) / "adblock_cache"
 
 # Patterns used during line parsing
 _IP_RE = re.compile(

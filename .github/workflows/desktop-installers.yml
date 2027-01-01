@@ -1,0 +1,107 @@
+name: Desktop Installers
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build Windows Installer (EXE)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-gui.txt pyinstaller
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build frozen app and Next-Next-Finish installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File installer\windows\build_windows_installer.ps1
+
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GAS-Relay-Kit-Windows-Installer
+          path: installer/windows/output/*
+
+  test-linux-desktop:
+    name: Test Linux Desktop App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux Qt runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-gui.txt
+
+      - name: Run unit tests
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Smoke test Qt6 Desktop App (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python desktop_app.py --run-proxy --version
+          python - <<'PY'
+          import sys
+          from PySide6.QtWidgets import QApplication
+          import desktop_app
+          app = QApplication(sys.argv)
+          win = desktop_app.MainWindow()
+          assert win.tabs.count() == 3
+          win.close()
+          print("Qt6 desktop app smoke test OK")
+          PY
+
+  publish-release:
+    name: Publish Windows Installer to Release
+    runs-on: ubuntu-latest
+    needs: [build-windows-installer, test-linux-desktop]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download Windows Installer
+        uses: actions/download-artifact@v4
+        with:
+          name: GAS-Relay-Kit-Windows-Installer
+          path: release-assets
+
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: release-assets/*
+          generate_release_notes: true

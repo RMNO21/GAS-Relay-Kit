@@ -6,37 +6,39 @@ Offline-ready, dashboard-managed toolkit built on top of [MasterHttpRelayVPN](ht
 - **Safety Notes (Persian):** [SAFETY_GUIDE_FA.md](SAFETY_GUIDE_FA.md)
 
 ## What's Added
-- **100% Offline Local Web Dashboard** (`dashboard.py` — pure Python stdlib, zero external CDN/fonts)
-  - Start / Stop proxy from the browser
-  - Quota usage bar (local estimate + zero-cost remote sync from Apps Script `action: "status"`)
-  - Exact countdown to Google's daily quota reset (`America/Los_Angeles` midnight → Tehran local time)
-  - One-click profile switching
-  - Full user-controlled settings editor (multi-account `script_ids`, `daily_cap`, `youtube_via_relay`, `h2_connections`, `block_ads`, `direct_hosts`, `lan_sharing`, etc.)
-  - Live log viewer & quick actions (`--scan`, `--install-cert`)
+- **Real Native Desktop App (`desktop_app.py` — PySide6 / Qt6, Persian RTL, Dark Mode, System Tray):**
+  - Clean **Home** tab with a single giant **ON / OFF** button (starts the relay, waits until port `8085` is ready, and automatically routes the OS system proxy — restores cleanly on Stop/Quit!).
+  - **Simple Settings** tab with a guided 3-step Google Apps Script wizard, multi-account Deployment ID / `/exec` URL box, YouTube / Adblock / `.ir` direct toggles, and one-click CA cert + Google IP scanner helpers.
+  - **Advanced Settings** tab tucked away for power users (with live logs viewer and `Code.generated.gs` export).
+- **Standard Windows Next-Next-Finish Installer (`GAS-Relay-Kit-Setup-x64.exe`):**
+  - Built automatically via PyInstaller + Inno Setup (`installer/windows/GAS-Relay-Kit.iss`) on GitHub Actions (`windows-latest`), complete with Desktop & Start Menu shortcuts, optional launch on finish, and clean Windows proxy cleanup on uninstall.
+- **Fallback Offline Local Web Dashboard** (`dashboard.py` — pure Python stdlib for headless/Termux users).
 - **3 Ready-Made Profiles (`profiles.json`):**
   - `low_risk` (**ریسک کم**): 8,000/day soft cap, YouTube off, ads/telemetry blocked, 1 H2 connection.
   - `recommended` (**پیشنهادی**): 16,000/day soft cap (under Google's 20k limit), **YouTube enabled**, 2 H2 connections, ads blocked, `.ir` direct.
   - `max_power` (**حداکثر قدرت**): 20,000/day cap, **YouTube enabled**, 4 H2 connections, fastest batch windows.
 - **Personalized Apps Script Generator (`script_generator.py`):**
   - Generates `apps_script/Code.generated.gs` tailored to your random `AUTH_KEY`, `daily_cap`, `max_batch_size`, and active profile.
-- **One-Click Installers & Offline Launchers:**
-  - **Linux/macOS:** `install_linux.sh`, `start_dashboard.sh`, `start_offline.sh`
-  - **Windows:** `install_windows.bat`, `start_dashboard.bat`, `start_offline.bat`
 
 ## Quick Start
 
-### Linux / macOS
+### Windows (Standard Next-Next-Finish Installer)
+1. Download `GAS-Relay-Kit-Setup-x64.exe` from the latest GitHub Release or GitHub Actions artifact (**Desktop Installers** workflow).
+2. Double-click the installer and click **Next → Next → Finish**.
+3. Open **GAS-Relay** from your Desktop or Start Menu, paste your Deployment ID in **Simple Settings** (تنظیمات ساده), and click the big green **ON** button on **Home**.
+
+*(Developers can also build it locally on Windows with `powershell -ExecutionPolicy Bypass -File installer\windows\build_windows_installer.ps1`, or run `install_windows.bat` + `start_dashboard.bat` for the lightweight web dashboard.)*
+
+### Linux (Native Desktop App)
 ```bash
 git clone https://github.com/RMNO21/GAS-Relay-Kit.git
 cd GAS-Relay-Kit
 chmod +x *.sh
 ./install_linux.sh
-./start_dashboard.sh
 ```
+This installs `PySide6-Essentials`, creates a real **GAS-Relay** shortcut on your **Desktop** and **Applications menu** (no terminal or browser needed). Click the icon and hit the big green **ON** button!
 
-### Windows
-1. Run `install_windows.bat` (requires Python 3.10+ in `PATH`).
-2. Run `start_dashboard.bat` (opens `http://127.0.0.1:8088`).
+*(For headless/CLI servers without a GUI, `./start_dashboard.sh` and `./start_offline.sh` remain available.)*
 
 ## Troubleshooting
 - **`NET::ERR_CERT_AUTHORITY_INVALID` in browser:** The proxy is working, but your browser doesn't trust `ca/ca.crt` yet.

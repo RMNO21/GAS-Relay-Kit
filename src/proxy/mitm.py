@@ -24,10 +24,11 @@ from cryptography.x509.oid import NameOID
 
 log = logging.getLogger("MITM")
 
-# Keep the CA at repository root so docs/installer paths stay stable.
+# Keep the CA at repository root for source checkouts, or under
+# GAS_RELAY_DATA_DIR when running as a packaged desktop app.
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SRC_DIR = os.path.dirname(_THIS_DIR)
-_PROJECT_ROOT = os.path.dirname(_SRC_DIR)
+_PROJECT_ROOT = os.environ.get("GAS_RELAY_DATA_DIR", "").strip() or os.path.dirname(_SRC_DIR)
 CA_DIR = os.path.join(_PROJECT_ROOT, "ca")
 CA_KEY_FILE = os.path.join(CA_DIR, "ca.key")
 CA_CERT_FILE = os.path.join(CA_DIR, "ca.crt")

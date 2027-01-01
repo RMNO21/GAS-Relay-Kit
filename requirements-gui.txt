@@ -1,0 +1,3 @@
+# Native desktop GUI dependencies (optional for headless/CLI/Termux users)
+-r requirements.txt
+PySide6-Essentials>=6.7.0
