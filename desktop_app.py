@@ -779,17 +779,53 @@ class MainWindow(QMainWindow):
         bl.addWidget(b_lbl)
         lay.addWidget(banner)
 
-        # Local-only control moved cleanly here
+        # Local-only control moved cleanly here (with copyable Hiddify proxy links)
         g_local = QGroupBox("حالت دستی (بدون تغییر پروکسی سیستم)")
-        loc_l = QHBoxLayout(g_local)
+        loc_v = QVBoxLayout(g_local)
+        loc_v.setSpacing(10)
+
+        loc_top = QHBoxLayout()
         self.adv_ports_lbl = QLabel("HTTP: 127.0.0.1:8085  |  SOCKS5: 127.0.0.1:1080")
         self.adv_ports_lbl.setObjectName("Muted")
         self.adv_ports_lbl.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.local_only_btn = QPushButton("شروع فقط سرویس محلی")
         self.local_only_btn.setMinimumHeight(34)
         self.local_only_btn.clicked.connect(lambda: self._toggle_power(connect_system=False))
-        loc_l.addWidget(self.adv_ports_lbl, 1)
-        loc_l.addWidget(self.local_only_btn)
+        loc_top.addWidget(self.adv_ports_lbl, 1)
+        loc_top.addWidget(self.local_only_btn)
+        loc_v.addLayout(loc_top)
+
+        socks_row = QHBoxLayout()
+        socks_row.setSpacing(6)
+        self.local_socks_edit = QLineEdit("socks://127.0.0.1:1080#GAS-Relay-SOCKS5")
+        self.local_socks_edit.setReadOnly(True)
+        self.local_socks_edit.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        btn_copy_socks = QPushButton("کپی SOCKS5")
+        btn_copy_socks.setObjectName("Ghost")
+        btn_copy_socks.setMinimumHeight(34)
+        btn_copy_socks.clicked.connect(lambda: self._copy_proxy_uri("socks"))
+        btn_adv_hf = QPushButton("افزودن به Hiddify")
+        btn_adv_hf.setObjectName("Primary")
+        btn_adv_hf.setMinimumHeight(34)
+        btn_adv_hf.clicked.connect(self._add_to_hiddify)
+        socks_row.addWidget(self.local_socks_edit, 1)
+        socks_row.addWidget(btn_copy_socks)
+        socks_row.addWidget(btn_adv_hf)
+        loc_v.addLayout(socks_row)
+
+        http_row = QHBoxLayout()
+        http_row.setSpacing(6)
+        self.local_http_edit = QLineEdit("http://127.0.0.1:8085#GAS-Relay-HTTP")
+        self.local_http_edit.setReadOnly(True)
+        self.local_http_edit.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        btn_copy_http = QPushButton("کپی HTTP")
+        btn_copy_http.setObjectName("Ghost")
+        btn_copy_http.setMinimumHeight(34)
+        btn_copy_http.clicked.connect(lambda: self._copy_proxy_uri("http"))
+        http_row.addWidget(self.local_http_edit, 1)
+        http_row.addWidget(btn_copy_http)
+        loc_v.addLayout(http_row)
+
         lay.addWidget(g_local)
 
         g_tech = QGroupBox("پارامترهای فنی")
@@ -1078,10 +1114,17 @@ class MainWindow(QMainWindow):
         if self.tray is not None:
             self.tray_toggle_act.setText("خاموش کردن اینترنت" if running else "روشن کردن اینترنت")
 
-        # Active ports in Advanced tab
-        self.adv_ports_lbl.setText(
-            f"HTTP: 127.0.0.1:{st['active_http_port']}  |  SOCKS5: 127.0.0.1:{st['active_socks_port']}"
-        )
+        # Active ports & copyable Hiddify proxy links
+        http_port = int(st["active_http_port"])
+        socks_port = int(st["active_socks_port"])
+        ports_text = f"HTTP: 127.0.0.1:{http_port}  |  SOCKS5: 127.0.0.1:{socks_port}"
+        self.adv_ports_lbl.setText(ports_text)
+        if hasattr(self, "hiddify_addr_lbl"):
+            self.hiddify_addr_lbl.setText(ports_text)
+        if hasattr(self, "local_socks_edit"):
+            self.local_socks_edit.setText(f"socks://127.0.0.1:{socks_port}#GAS-Relay-SOCKS5")
+        if hasattr(self, "local_http_edit"):
+            self.local_http_edit.setText(f"http://127.0.0.1:{http_port}#GAS-Relay-HTTP")
 
         # Quota card
         used = int(q["used"])
@@ -1236,13 +1279,13 @@ class MainWindow(QMainWindow):
         )
 
     def _copy_proxy_uri(self, kind: str) -> str:
-        cfg = sg.load_or_init_config()
+        st = self.manager.status_payload()
         if kind == "http":
-            port = int(cfg.get("http_port", 8085))
+            port = int(st["active_http_port"])
             uri = f"http://127.0.0.1:{port}#GAS-Relay-HTTP"
             label = "HTTP"
         else:
-            port = int(cfg.get("socks5_port", 1080))
+            port = int(st["active_socks_port"])
             uri = f"socks://127.0.0.1:{port}#GAS-Relay-SOCKS5"
             label = "SOCKS5"
         QApplication.clipboard().setText(uri)
