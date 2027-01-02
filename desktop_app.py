@@ -374,7 +374,9 @@ I18N: dict[str, dict[str, str]] = {
         "status_local": "Local proxy active",
         "btn_connect": "Connect",
         "btn_disconnect": "Disconnect",
+        "btn_cancel_connect": "Cancel",
         "btn_wait": "Please wait…",
+        "busy_cancelling": "Cancelling…",
         "hero_sub_off": "Routes browser and system traffic through your Apps Script relay.",
         "hero_sub_on": "Session {dur}  ·  System proxy active",
         "hero_sub_local": "Session {dur}  ·  Local ports ready (system proxy unchanged)",
@@ -496,7 +498,9 @@ I18N: dict[str, dict[str, str]] = {
         "status_local": "پروکسی محلی فعال",
         "btn_connect": "اتصال",
         "btn_disconnect": "قطع اتصال",
+        "btn_cancel_connect": "لغو اتصال",
         "btn_wait": "لطفاً صبر کنید…",
+        "busy_cancelling": "در حال لغو اتصال…",
         "hero_sub_off": "ترافیک مرورگر و سیستم را از طریق رله گوگل اسکریپت عبور می‌دهد.",
         "hero_sub_on": "مدت اتصال: {dur}  ·  پروکسی سیستم فعال",
         "hero_sub_local": "مدت اجرا: {dur}  ·  پورت محلی آماده (پروکسی سیستم خاموش)",
@@ -637,6 +641,7 @@ class MainWindow(QMainWindow):
         self.manager = manager or relay_core.MANAGER
         self._workers: list[WorkerThread] = []
         self._busy = False
+        self._connecting = False
         self._quitting = False
         self._last_log_count = -1
         self._alert_action: Callable[[], None] | None = None
@@ -1252,9 +1257,17 @@ class MainWindow(QMainWindow):
         if self._alert_action is not None:
             self._alert_action()
 
-    def _run_async(self, fn: Callable[[], Any], on_done: Callable[[bool, str], None], busy_msg: str) -> None:
+    def _run_async(
+        self,
+        fn: Callable[[], Any],
+        on_done: Callable[[bool, str], None],
+        busy_msg: str,
+        *,
+        cancellable_connect: bool = False,
+    ) -> None:
         self._busy = True
-        self.power_btn.setEnabled(False)
+        self._connecting = cancellable_connect
+        self.power_btn.setEnabled(cancellable_connect)
         self.local_only_btn.setEnabled(False)
         self.sync_btn.setEnabled(False)
         self.doctor_btn.setEnabled(False)
@@ -1265,6 +1278,7 @@ class MainWindow(QMainWindow):
 
         def _finish(ok: bool, msg: str, _extra: Any) -> None:
             self._busy = False
+            self._connecting = False
             self.power_btn.setEnabled(True)
             self.local_only_btn.setEnabled(True)
             self.sync_btn.setEnabled(True)
@@ -1357,7 +1371,14 @@ class MainWindow(QMainWindow):
         active_profile = str(cfg.get("profile", "recommended"))
         dur = _fmt_duration(int(st.get("connected_seconds", 0)))
 
-        if self._busy:
+        if self._connecting:
+            self.status_pill.setText(self.tr_s("status_busy"))
+            self.status_pill.setObjectName("StatusDotBusy")
+            self.power_btn.setText(self.tr_s("btn_cancel_connect"))
+            self.power_btn.setObjectName("PowerOn")
+            self.power_btn.setEnabled(True)
+            self.hero_sub_lbl.setText(self.tr_s("hero_sub_busy"))
+        elif self._busy:
             self.status_pill.setText(self.tr_s("status_busy"))
             self.status_pill.setObjectName("StatusDotBusy")
             self.power_btn.setText(self.tr_s("btn_wait"))
@@ -1454,6 +1475,14 @@ class MainWindow(QMainWindow):
     # ── Actions ───────────────────────────────────────────────────────────────
 
     def _toggle_power(self, *, connect_system: bool) -> None:
+        if self._connecting:
+            self.power_btn.setEnabled(False)
+            self.status_bar.showMessage(self.tr_s("busy_cancelling"))
+            cancel_w = WorkerThread(self.manager.cancel_connect, self)
+            cancel_w.done.connect(lambda _ok, _msg, _e: self._workers.remove(cancel_w) if cancel_w in self._workers else None)
+            self._workers.append(cancel_w)
+            cancel_w.start()
+            return
         if self._busy:
             return
         if self.manager.is_running():
@@ -1472,6 +1501,7 @@ class MainWindow(QMainWindow):
                     lambda: self._install_ca_then_connect(connect_system),
                     self._after_action_toast,
                     self.tr_s("busy_ca"),
+                    cancellable_connect=True,
                 )
                 return
 
@@ -1479,6 +1509,7 @@ class MainWindow(QMainWindow):
             lambda: self.manager.start(connect_system_proxy=connect_system),
             self._after_action_toast,
             self.tr_s("busy_connect"),
+            cancellable_connect=True,
         )
 
     def _install_ca_then_connect(self, connect_system: bool) -> tuple[bool, str]:

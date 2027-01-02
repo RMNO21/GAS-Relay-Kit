@@ -324,6 +324,7 @@ class RelayManager:
         self.active_socks_port: int | None = None
         self.last_error_fa: str | None = None
         self._stopping_intentionally: bool = False
+        self._cancel_event = threading.Event()
         self._crash_restarts: int = 0
         self.local_state = self._load_state()
 
@@ -449,7 +450,17 @@ class RelayManager:
         _code, friendly = classify_error_fa(last_err)
         return False, friendly
 
+    def cancel_connect(self) -> tuple[bool, str]:
+        """Cancel an in-progress connection attempt and ensure proxy stays off."""
+        self._cancel_event.set()
+        self.append_log("[App] Connection cancelled by user.")
+        self.stop()
+        with self.lock:
+            self.last_error_fa = None
+        return True, "Connection cancelled."
+
     def start(self, connect_system_proxy: bool = False, *, _from_recovery: bool = False) -> tuple[bool, str]:
+        self._cancel_event.clear()
         cfg = sg.load_or_init_config()
         if not get_valid_script_ids(cfg):
             msg = "هنوز هیچ اکانت گوگلی تنظیم نشده است. ابتدا در تب «تنظیمات ساده» راه‌اندازی را انجام دهید."
@@ -509,18 +520,25 @@ class RelayManager:
             http_port = self.active_http_port or preferred_http
             socks_port = self.active_socks_port or preferred_socks
 
-        # Wait until local HTTP listener opens
+        # Wait until local HTTP listener opens (or cancelled)
         ready = False
         deadline = time.time() + 28.0
         while time.time() < deadline:
+            if self._cancel_event.is_set():
+                self.stop()
+                return True, "Connection cancelled."
             try:
-                with socket.create_connection(("127.0.0.1", http_port), timeout=0.5):
+                with socket.create_connection(("127.0.0.1", http_port), timeout=0.4):
                     ready = True
                     break
             except OSError:
                 if not self.is_running():
                     break
-                time.sleep(0.3)
+                time.sleep(0.2)
+
+        if self._cancel_event.is_set():
+            self.stop()
+            return True, "Connection cancelled."
 
         if not ready:
             err = "سرویس نتوانست راه‌اندازی شود؛ اینترنت پایه یا تب لاگ‌ها را بررسی کنید."
@@ -531,9 +549,15 @@ class RelayManager:
         if connect_system_proxy:
             # Verify tunnel before routing the entire OS through it
             v_ok, v_msg = self.verify_tunnel(timeout=12)
+            if self._cancel_event.is_set():
+                self.stop()
+                return True, "Connection cancelled."
             if not v_ok and not _from_recovery:
                 self.append_log(f"[App] Tunnel check failed ({v_msg}) — attempting auto IP scan...")
                 s_ok, _s_msg = self.run_ip_scan(apply_best=True)
+                if self._cancel_event.is_set():
+                    self.stop()
+                    return True, "Connection cancelled."
                 if s_ok:
                     self.stop()
                     return self.start(connect_system_proxy=True, _from_recovery=True)
@@ -542,6 +566,9 @@ class RelayManager:
                     self.last_error_fa = v_msg
                 return False, f"اتصال به اینترنت آزاد تایید نشد (پروکسی سیستم فعال نشد تا اینترنت عادی‌تان قطع نشود). {v_msg}"
 
+            if self._cancel_event.is_set():
+                self.stop()
+                return True, "Connection cancelled."
             p_ok, p_msg = _set_system_proxy(True, host="127.0.0.1", http_port=http_port, socks_port=socks_port)
             with self.lock:
                 self.system_proxy_on = p_ok
