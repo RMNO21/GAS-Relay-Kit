@@ -73,6 +73,21 @@ fi
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" 2>/dev/null || true
 
+# Install instant login-time stale-proxy cleanup (protects against power loss / reboot while connected)
+AUTOSTART_DIR="$HOME/.config/autostart"
+mkdir -p "$AUTOSTART_DIR"
+cat > "$AUTOSTART_DIR/gas-relay-cleanup.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=GAS-Relay Proxy Cleanup
+Comment=Clears stale local system proxy if PC was shut down while connected
+Exec="$APP_DIR/.venv/bin/python" "$APP_DIR/cleanup_proxy.py"
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+EOF
+chmod +x "$APP_DIR/cleanup_proxy.py"
+
 echo ""
 echo "[OK] Installation complete!"
 echo "You can now open GAS-Relay directly from your Desktop icon or Applications menu."

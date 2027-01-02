@@ -42,6 +42,10 @@ Source: "..\..\dist\GAS-Relay\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[Registry]
+; Instant login-time cleanup so a reboot/power loss while connected never leaves a dead system proxy
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GASRelayCleanup"; ValueData: """{app}\{#MyAppExeName}"" --cleanup-proxy"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now"; Flags: nowait postinstall skipifsilent
 

@@ -21,6 +21,7 @@ if adblock_dir.exists():
 
 hiddenimports = [
     "app_paths",
+    "cleanup_proxy",
     "relay_core",
     "script_generator",
     "gas_engine",

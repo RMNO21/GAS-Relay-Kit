@@ -13,6 +13,12 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 # ── Single-executable worker dispatch (PyInstaller frozen binary) ─────────────
+if len(sys.argv) > 1 and sys.argv[1] == "--cleanup-proxy":
+    import cleanup_proxy as _cp
+
+    _cp.cleanup_stale_proxy()
+    sys.exit(0)
+
 if len(sys.argv) > 1 and sys.argv[1] == "--run-proxy":
     import app_paths as _ap
 
@@ -1663,16 +1669,14 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        if not self._quitting and self.tray is not None and self.manager.is_running():
-            self.hide()
-            self.tray.showMessage(APP_TITLE, self.tr_s("msg_tray_bg"), QSystemTrayIcon.MessageIcon.Information, 3500)
-            event.ignore()
-            return
+        self._quitting = True
         if self.manager.is_running() or self.manager.system_proxy_on:
             self.manager.stop()
+        relay_core.cleanup_stale_system_proxy()
         if self.tray is not None:
             self.tray.hide()
         event.accept()
+        QApplication.quit()
 
 
 def _notify_existing_instance() -> bool:
@@ -1690,22 +1694,27 @@ def _notify_existing_instance() -> bool:
 def _cleanup_on_exit() -> None:
     if relay_core.MANAGER.is_running() or relay_core.MANAGER.system_proxy_on:
         relay_core.MANAGER.stop()
+    relay_core.cleanup_stale_system_proxy()
 
 
 def main() -> None:
     auto_connect = "--auto-connect" in sys.argv
     sg.load_or_init_config()
     atexit.register(_cleanup_on_exit)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(sig, lambda _s, _f: (_cleanup_on_exit(), sys.exit(0)))
-        except Exception:
-            pass
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, lambda _s, _f: (_cleanup_on_exit(), sys.exit(0)))
+            except Exception:
+                pass
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
     app.setStyleSheet(APP_QSS)
-    app.setQuitOnLastWindowClosed(False)
+    app.setQuitOnLastWindowClosed(True)
+    # Restore OS proxy automatically during OS shutdown / reboot / logout
+    app.commitDataRequest.connect(lambda _mgr: _cleanup_on_exit())
 
     font = QFont()
     font.setPointSize(10)
